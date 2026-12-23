@@ -1,0 +1,237 @@
+// app 包协调节点构建、启动、运行和停服。
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/mimis-s/mote/framework/di"
+)
+
+type phase uint8
+
+const (
+	initial phase = iota
+	starting
+	running
+	closing
+	stopped
+)
+
+// Application 管理一个节点。超时配置应在启动前设定。
+type Application struct {
+	StartTimeout time.Duration
+	StopTimeout  time.Duration
+
+	node  *di.Container
+	ready chan struct{}
+	done  chan struct{}
+	steps []step
+
+	// busy 串行化启停。执行组件方法时不持有 mu。
+	mu              sync.Mutex
+	busy            chan struct{}
+	phase           phase
+	ran             bool
+	cancelStart     context.CancelFunc
+	stoppedServices map[*di.Container]error
+	stopErr         error
+}
+
+// New 接收已完成依赖登记的根容器，启动和停服各自默认限时 30 秒。
+func New(node *di.Container) *Application {
+	return &Application{
+		node:            node,
+		done:            make(chan struct{}),
+		stoppedServices: make(map[*di.Container]error),
+		ready:           make(chan struct{}),
+		StartTimeout:    30 * time.Second,
+		StopTimeout:     30 * time.Second,
+	}
+}
+
+// Ready 在所有组件启动成功后关闭。启动失败时调用方应读取 Run 的错误。
+func (a *Application) Ready() <-chan struct{} { return a.ready }
+
+// Run 只可执行一次。运行上下文取消后开始停服，清理使用独立的超时预算。
+func (a *Application) Run(ctx context.Context) error {
+	a.mu.Lock()
+	if a.ran {
+		a.mu.Unlock()
+		return fmt.Errorf("app: already run")
+	}
+	a.ran = true
+	a.mu.Unlock()
+	if err := a.Start(ctx); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+	case <-a.done:
+	}
+	cleanup, cancel := a.cleanupContext(ctx)
+	defer cancel()
+	return a.Stop(cleanup)
+}
+
+// Start 构建节点，按依赖顺序启动组件。全部成功后才允许一次性回调。
+func (a *Application) Start(ctx context.Context) error {
+	if a.node == nil || a.StartTimeout <= 0 || a.StopTimeout <= 0 {
+		return fmt.Errorf("app: a node and positive timeouts are required")
+	}
+	a.mu.Lock()
+	if a.phase == running {
+		a.mu.Unlock()
+		return nil
+	}
+	if a.phase != initial {
+		a.mu.Unlock()
+		return fmt.Errorf("app: already starting or stopped")
+	}
+	ctx, cancel := context.WithTimeout(ctx, a.StartTimeout)
+	defer cancel()
+	a.phase, a.busy, a.cancelStart = starting, make(chan struct{}), cancel
+	a.mu.Unlock()
+
+	err := a.node.Build()
+	if err == nil {
+		err = a.node.Attach(componentOwner{a}, a.ready)
+	}
+	if err != nil {
+		// 构建失败由容器清理。接管失败时不能关闭其他应用正在使用的节点。
+		a.mu.Lock()
+		a.cancelStart = nil
+		a.finishStop(nil)
+		a.mu.Unlock()
+		return fmt.Errorf("app: build: %w", err)
+	}
+	n, err := startSteps(ctx, a.steps)
+	a.mu.Lock()
+	a.cancelStart = nil
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		a.phase = running
+		close(a.ready)
+		a.finish()
+		a.mu.Unlock()
+		return nil
+	}
+	a.mu.Unlock()
+
+	// 回滚只停止已初始化的组件，不执行正常排空。最后才释放它们依赖的对象。
+	cleanup, release := a.cleanupContext(ctx)
+	defer release()
+	stopErr := errors.Join(stopSteps(cleanup, a.steps[:n]), a.node.Close())
+	a.mu.Lock()
+	a.finishStop(stopErr)
+	a.mu.Unlock()
+	return errors.Join(err, stopErr)
+}
+
+// Stop 取消进行中的启动，或排空并停止所有仍在运行的服务及节点组件。
+func (a *Application) Stop(ctx context.Context) error {
+	return a.stop(ctx, "")
+}
+
+// StopService 只关闭指定服务，保留节点共享对象和其他服务。
+func (a *Application) StopService(ctx context.Context, name string) error {
+	if name == "" {
+		return fmt.Errorf("app: service name is required")
+	}
+	return a.stop(ctx, name)
+}
+
+func (a *Application) stop(ctx context.Context, name string) error {
+	target, steps, err := a.beginStop(ctx, name)
+	if target == nil {
+		return err
+	}
+
+	// 等待超时保留组件和依赖，允许再次 Stop。排空开始后则尽量完成所有清理。
+	if err = target.Quiesce(ctx); err != nil {
+		a.mu.Lock()
+		a.finish()
+		a.mu.Unlock()
+		return err
+	}
+	err = errors.Join(drainSteps(ctx, steps), stopSteps(ctx, steps), target.Close(), ctx.Err())
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if target == a.node {
+		a.finishStop(err)
+	} else {
+		a.steps = slices.DeleteFunc(a.steps, func(s step) bool { return s.scope == target })
+		a.stoppedServices[target] = err
+		a.finish()
+	}
+	return err
+}
+
+// 等前一次启停结束，选出本次要停止的组件。若已关闭，返回上次结果。
+func (a *Application) beginStop(ctx context.Context, name string) (*di.Container, []step, error) {
+	a.mu.Lock()
+	for a.busy != nil {
+		if name == "" && a.cancelStart != nil {
+			a.cancelStart()
+		}
+		done := a.busy
+		a.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+		a.mu.Lock()
+	}
+	defer a.mu.Unlock()
+	switch a.phase {
+	case initial:
+		return nil, nil, fmt.Errorf("app: not started")
+	case stopped:
+		return nil, nil, a.stopErr
+	}
+	if name == "" {
+		a.phase, a.busy = closing, make(chan struct{})
+		return a.node, a.steps, nil
+	}
+
+	target := a.node.Service(name)
+	if target == nil {
+		return nil, nil, fmt.Errorf("app: unknown service %q", name)
+	}
+	if err, ok := a.stoppedServices[target]; ok {
+		return nil, nil, err
+	}
+	var steps []step
+	for _, s := range a.steps {
+		if s.scope == target {
+			steps = append(steps, s)
+		}
+	}
+	a.busy = make(chan struct{})
+	return target, steps, nil
+}
+
+func (a *Application) finish() {
+	close(a.busy)
+	a.busy = nil
+}
+
+func (a *Application) finishStop(err error) {
+	a.phase, a.stopErr = stopped, err
+	a.steps = nil
+	close(a.done)
+	a.finish()
+}
+
+// 回滚不能沿用已取消的启动上下文，所有清理步骤共享一次超时预算。
+func (a *Application) cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), a.StopTimeout)
+}

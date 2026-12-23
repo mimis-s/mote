@@ -1,33 +1,41 @@
 # Mote
 
-面向网页玩家的 MMO 框架。Go 服务端采用 Actor 模型，支持单点本地调用和 Kubernetes 集群 RPC/MQ 通信。Phaser 网页客户端使用 Protobuf 登录、游玩和观看比赛回放。业务数据和回放存入 MongoDB。
+Go MMO 服务端框架。当前可运行和测试的是 **[DI 容器](framework/di/README.md)** 与 **[应用启停](framework/app/README.md)**。Actor、MongoDB、网络、集群和 Phaser 客户端仍在设计中。
 
-**当前进度**　[最小版 DI 容器](framework/di/README.md)已可独立测试。游戏服务端和客户端仍在设计阶段。
+## 一个节点如何运行
 
-## 服务端
+应用负责组件启停，容器负责对象的创建、复用和释放。下图以 `app.New(node).Run(ctx)` 正常运行为例。
 
-快速回顾请看[服务端设计问答](docs/server/summary.md)，里面记录了已确认的选择、关键设计理由和待讨论问题。
+```mermaid
+sequenceDiagram
+    participant DI as di.Container
+    participant App as app.Application
+    participant C as 受管组件
+    Note over DI,C: ① 启动 · 业务入口登记依赖后调用 Run
+    App->>DI: Build 校验并构造对象
+    App->>DI: Attach 接管组件
+    DI-->>App: 按依赖顺序交接
+    App->>C: 逐个 Init、Start
+    Note over DI,C: ② 就绪 · Ready 通道关闭，业务可以开始工作
+    Note over DI,C: ③ 停服 · 取消运行上下文
+    App->>DI: Quiesce 等待注入和回调
+    App->>C: 逆序 Drain，等待排空
+    App->>C: 逆序 Stop，停止组件
+    App->>DI: Close 释放剩余资源
+```
 
-| 文档 | 内容 |
+| 想了解什么 | 从哪里开始 |
 | --- | --- |
-| [服务端框架设计](docs/server/architecture.md) | Actor 职责、地图模拟、账号、区服与 MongoDB |
-| [01 启服与组件生命周期](docs/server/startup.md) | 已确认的框架选择、服务 Actor 树和启服草案 |
-| [DI 容器的依赖注册与解析](framework/di/README.md) | 隐式覆盖、作用域查找、依赖图、实例复用 |
-| [组件生命周期与启停编排](framework/di/lifecycle.md) | 初始化、就绪、启动回滚、Actor 排空和优雅停服 |
-| [泛型 Actor 工厂](docs/server/actor-factory.md) | 启动期注入、运行期创建、独立微基准 |
-| [单点与集群部署](docs/server/deployment.md) | 本地调用、RPC/MQ、分片归属、故障接管 |
-| [比赛与回放录制](docs/server/replay.md) | 比赛生命周期、关键帧、增量、分块存储与发布 |
-| [服务端文件规划](docs/server/layout.md) | Go 工程、部署文件和测试顺序 |
+| 如何注册、注入和获取对象 | [DI 关系图、示例与接口选择](framework/di/README.md) |
+| 如何启动、回滚或单独关闭服务 | [App 组件契约与执行顺序](framework/app/README.md) |
+| 为什么这样设计 | [服务端设计问答](docs/server/summary.md) |
 
-## 客户端
+使用 Go 1.22 或更高版本，在仓库根目录运行 `go test ./...`。并发检查用 `go test -race ./...`。
 
-| 文档 | 内容 |
-| --- | --- |
-| [网页客户端框架设计](docs/client/architecture.md) | 登录大厅、Phaser 实时场景、重连、回放播放器 |
-| [客户端文件规划](docs/client/layout.md) | TypeScript 工程、场景和浏览器验收 |
+## 游戏设计与规划
 
-## 共享协议与首版目标
+首版目标是两名玩家从浏览器登录、选区、建角，在同一地图相遇，完成比赛并观看回放。单点模式走本地调用，Kubernetes 集群通过 RPC 和 MQ 通信。
 
-[Protobuf 协议规划](docs/protocol.md) 统一维护接口路径、消息类型和双端代码生成约定。
-
-首版按 2D 俯视角、连续移动设计。两名玩家应能从浏览器登录、选区、建角、在同一地图相遇，完成一场比赛并在赛后跳转观看回放。单点与 Kubernetes 集群都需通过这一流程，另验证不同区服的玩家互不可见。
+- **服务端** · [Actor 架构](docs/server/architecture.md) · [文件规划与验收](docs/server/layout.md) · [节点启停](docs/server/startup.md) · [泛型 Actor 工厂](docs/server/actor-factory.md)
+- **部署与业务** · [单点与集群](docs/server/deployment.md) · [比赛与回放](docs/server/replay.md) · [Protobuf 协议](docs/protocol.md)
+- **网页客户端** · [Phaser 架构](docs/client/architecture.md) · [文件规划](docs/client/layout.md)

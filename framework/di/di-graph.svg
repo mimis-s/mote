@@ -1,89 +1,185 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="624" viewBox="0 0 760 624" role="img" aria-labelledby="title desc">
-  <title id="title">Mote 节点容器的依赖注入流程</title>
-  <desc id="desc">Add 登记两个构造器、一个接口绑定和一个配置实例。Build 校验依赖图，先把配置注入 StoreDeps.Config，构造 MongoPlayerStore，再把 PlayerStore 接口和原配置作为两个形参传给玩家构造器。构建成功后，Resolve 通过接口和具体类型取得同一个存储对象。</desc>
-  <style>
-    svg {
-      --paper: #ffffff; --ink: #172d43; --muted: #465e73; --rule: #d3dee8;
-      --blue: #245ca8; --blue-bg: #f1f6ff; --blue-edge: #8fafe1;
-      --green: #08735f; --green-bg: #eaf8f3; --green-edge: #67b49e;
-    }
-    @media (prefers-color-scheme: dark) {
-      svg {
-        --paper: #101923; --ink: #eaf1fa; --muted: #b3c4d6; --rule: #384c60;
-        --blue: #9bc5ff; --blue-bg: #192c44; --blue-edge: #577eba;
-        --green: #75dec1; --green-bg: #12352f; --green-edge: #488e7f;
-      }
-    }
-    text { font: 14px "Microsoft YaHei", "PingFang SC", sans-serif; fill: var(--ink); }
-    .code { font: 15px Consolas, "Liberation Mono", monospace; }
-    .heading { font-size: 17px; font-weight: 600; }
-    .note { fill: var(--muted); }
-    .api { fill: var(--blue); font-weight: 600; }
-    .shared { fill: var(--green); font-weight: 600; }
-    .paper { fill: var(--paper); stroke: var(--rule); }
-    .input { fill: var(--blue-bg); stroke: var(--blue-edge); }
-    .store { fill: var(--green-bg); stroke: var(--green-edge); }
-    path { fill: none; stroke: var(--rule); stroke-linecap: round; stroke-linejoin: round; }
-    .config { stroke: var(--blue); stroke-width: 1.8; }
-    .instance { stroke: var(--green); stroke-width: 1.8; }
-  </style>
-  <rect x="1" y="1" width="758" height="622" rx="14" class="paper"/>
-  <text x="24" y="34" class="heading">节点容器</text>
-  <text x="736" y="34" class="code" text-anchor="end">node := di.NewNode()</text>
-  <path d="M1 52H759"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1200" viewBox="0 0 1000 1200" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">Mote DI 容器架构</title>
+  <desc id="desc">Add 登记依赖，Build 校验并排序，构造器绑定参数，全部成功后才发布快照。节点的同一个 Clock 注入玩家和世界服务各自的 Cache。运行时有 Resolve、Inject、Use 三种入口。关闭时等待在途调用，再逆序释放资源。</desc>
+  <defs>
+    <style>
+      text { font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC","Source Han Sans SC",sans-serif; font-size:18px; fill:#152b46 }
+      .h1 { font-size:30px; font-weight:700; letter-spacing:1px }
+      .h2 { font-size:22px; font-weight:700 }
+      .h3 { font-size:20px; font-weight:700 }
+      .code,.file,.number { font-family:Consolas,"SFMono-Regular","Liberation Mono",monospace }
+      .code { font-weight:600; font-size:19px }
+      .file { font-size:17px; fill:#4f6380 }
+      .number { font-size:17px; fill:#fff; font-weight:bold; text-anchor:middle }
+      .muted { fill:#465f78 }
+      .blue { fill:#1d55ae }
+      .green { fill:#076952 }
+      .amber { fill:#9b4b0e }
+      .small { font-size:17px }
+      .card { fill:#fff; stroke:#bdccdb; stroke-width:1.5 }
+      .rule { stroke:#d7e1ea; stroke-width:1.5 }
+      .flow,.shared,.access,.icon { fill:none; stroke-width:2.4; stroke-linecap:round; stroke-linejoin:round }
+      .flow { stroke:#486788; marker-end:url(#arrow) }
+      .shared { stroke:#2562c3; marker-end:url(#blueArrow) }
+      .access { stroke:#10866b; marker-end:url(#greenArrow) }
+    </style>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 8 4 0 8 2 4Z" fill="#486788"/>
+    </marker>
+    <marker id="blueArrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 8 4 0 8 2 4Z" fill="#2562c3"/>
+    </marker>
+    <marker id="greenArrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 8 4 0 8 2 4Z" fill="#10866b"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="998" height="1198" rx="20" fill="#f8fafc" stroke="#d4dee9" stroke-width="2"/>
+  <!-- 标题 -->
+  <g transform="translate(36 22)">
+    <path d="M0 22 22 33 44 22V31L22 42 0 31Z" fill="#133968"/>
+    <path d="M0 11 22 22 44 11V20L22 31 0 20Z" fill="#2772d3"/>
+    <path d="M0 9 22 0 44 9 22 19Z" fill="#34af9a"/>
+  </g>
+  <text x="96" y="54" class="h1">DI 容器架构</text>
+  <text x="964" y="51" class="code muted" text-anchor="end">MOTE / framework/di</text>
+  <path class="rule" d="M36 81H964"/>
 
-  <!-- 登记顺序和实际构建顺序可以不同。 -->
-  <g transform="translate(24 0)">
-    <text y="82" class="heading"><tspan class="api">Add</tspan>　登记依赖</text>
-    <text x="712" y="82" text-anchor="end" class="note">只保存声明，暂不调用构造器</text>
-    <rect y="97" width="712" height="128" rx="8" class="input"/>
-    <path d="M446 110V212"/>
-    <text x="16" y="122" class="code"><tspan class="api">Provide</tspan>(PlayerConstructor{})</text>
-    <text x="16" y="151" class="code"><tspan class="shared">Bind</tspan>[PlayerStore, *MongoPlayerStore]()</text>
-    <text x="16" y="180" class="code"><tspan class="api">Provide</tspan>(StoreConstructor{})</text>
-    <text x="16" y="209" class="code"><tspan class="api">Supply</tspan>(cfg)</text>
-    <text x="464" y="122">玩家构造器，接收两个参数</text>
-    <text x="464" y="151">将接口绑定到具体类型</text>
-    <text x="464" y="180">存储构造器，接收依赖结构体</text>
-    <text x="464" y="209">已有的配置实例</text>
+  <!-- 构建期间：三个文件的调用顺序 -->
+  <g>
+    <rect x="36" y="104" width="38" height="28" rx="7" fill="#263f5f"/>
+    <text x="55" y="124" class="number">01</text>
+    <text x="86" y="126" class="h2">登记与构建</text>
+    <text x="964" y="124" class="muted small" text-anchor="end">节点统一构建，任一作用域失败则回滚</text>
+    <rect x="36" y="151" width="282" height="139" rx="12" class="card"/>
+    <rect x="359" y="151" width="282" height="139" rx="12" class="card"/>
+    <rect x="682" y="151" width="282" height="139" rx="12" class="card"/>
+    <path class="flow" d="M320 220H355"/>
+    <path class="flow" d="M643 220H678"/>
+    <g transform="translate(56 0)">
+      <text y="179" class="file">container.go</text>
+      <text y="211" class="h3">Add · 登记 Provider</text>
+      <text y="242" class="muted">类型、工厂或外部实例</text>
+      <text y="269" class="muted">Bind 让接口复用已有实例</text>
+    </g>
+    <g transform="translate(379 0)">
+      <text y="179" class="file">build.go</text>
+      <text y="211" class="h3">Build · 生成 buildPlan</text>
+      <text y="242" class="muted">检查缺失、重复和依赖环</text>
+      <text y="269" class="muted">对依赖图做拓扑排序</text>
+    </g>
+    <g transform="translate(702 0)">
+      <text y="179" class="file">constructor.go</text>
+      <text y="211" class="h3">Constructor · 绑定参数</text>
+      <text y="242" class="muted">共享对象立即创建</text>
+      <text y="269" class="muted">瞬时对象只保存构造计划</text>
+    </g>
+    <path class="flow" d="M823 290V310Q823 320 813 320H510Q500 320 500 330V377"/>
+    <text x="518" y="351" class="muted small">全部成功后，按作用域发布只读快照 snapshot</text>
   </g>
 
-  <!-- 蓝线传递配置，绿线传递绑定后的存储实例。 -->
-  <text x="24" y="262" class="heading"><tspan class="api">Build</tspan>　校验并按依赖顺序构建</text>
-  <text x="736" y="262" text-anchor="end" class="note">检查签名、接口兼容性、重复注册、缺失和循环依赖</text>
-  <g text-anchor="middle">
-    <rect x="24" y="297" width="122" height="76" rx="8" class="input"/>
-    <text x="85" y="327" class="code api">*Config</text>
-    <text x="85" y="352">复用配置</text>
-    <path class="config" d="M156 335H193M186 330L193 335L186 340"/>
+  <!-- 作用域与实例。两个服务共享同一时钟，各自拥有独立缓存。 -->
+  <g>
+    <rect x="36" y="331" width="38" height="28" rx="7" fill="#2059b5"/>
+    <text x="55" y="351" class="number">02</text>
+    <text x="86" y="353" class="h2">容器与实例归属</text>
+    <rect x="244" y="381" width="512" height="108" rx="14" fill="#ebf3ff" stroke="#5e8ed7" stroke-width="1.8"/>
+    <text x="266" y="414" class="h3 blue">节点容器</text>
+    <text x="735" y="414" text-anchor="end" class="code blue">di.NewNode()</text>
+    <path d="M266 430H734" stroke="#b3cbed"/>
+    <g class="icon" stroke="#2059b5">
+      <circle cx="280" cy="459" r="12"/>
+      <path d="M280 452V459L286 462"/>
+    </g>
+    <text x="306" y="466" class="code">Single[*Clock]()</text>
+    <text x="734" y="466" text-anchor="end" class="blue">全节点一份时钟</text>
 
-    <rect x="204" y="282" width="230" height="138" rx="9" class="store"/>
-    <text x="319" y="308" class="code">StoreDeps.Config</text>
-    <text x="319" y="334" class="code shared">*MongoPlayerStore</text>
-    <path class="instance" stroke-dasharray="4 5" d="M220 350H418"/>
-    <text x="319" y="375">同一实例的接口别名</text>
-    <text x="319" y="401" class="code shared">PlayerStore</text>
-    <path class="instance" d="M444 383H505M498 378L505 383L498 388"/>
+    <path d="M500 489V520" fill="none" stroke="#2562c3" stroke-width="2.4"/>
+    <circle cx="500" cy="520" r="4.5" fill="#2562c3"/>
+    <path d="M500 520H267Q257 520 257 530V549" class="shared"/>
+    <path d="M500 520H733Q743 520 743 530V549" class="shared"/>
+    <text x="500" y="544" class="blue" text-anchor="middle">注入同一个 *Clock</text>
 
-    <rect x="516" y="282" width="220" height="180" rx="9" class="paper"/>
-    <text x="626" y="311" class="code">*Player</text>
-    <text x="626" y="337" class="code note">Constructor</text>
-    <path d="M517 351H735M517 411H735"/>
-    <text x="550" y="388" class="note">参数 1</text>
-    <text x="550" y="442" class="note">参数 2</text>
-    <text x="590" y="388" text-anchor="start" class="code shared">PlayerStore</text>
-    <text x="590" y="442" text-anchor="start" class="code api">*Config</text>
-    <path class="config" d="M85 383V429Q85 437 93 437H505M498 432L505 437L498 442"/>
+    <rect x="36" y="553" width="442" height="134" rx="14" fill="#eaf8f4" stroke="#46a98f" stroke-width="1.8"/>
+    <rect x="522" y="553" width="442" height="134" rx="14" fill="#eaf8f4" stroke="#46a98f" stroke-width="1.8"/>
+    <g transform="translate(56 0)">
+      <text y="588" class="h3 green">玩家服务</text>
+      <text x="402" y="588" class="code green" text-anchor="end">node.Service("player")</text>
+      <rect y="605" width="402" height="60" rx="8" fill="white" stroke="#acdacc"/>
+      <g transform="translate(17 622)" class="icon" stroke="#087c60">
+        <rect width="26" height="26" rx="4"/>
+        <path d="M0 9H26M9 9V26"/>
+      </g>
+      <text x="57" y="642" class="code">Scoped[*Cache]()</text>
+      <text x="382" y="642" class="green h3" text-anchor="end">缓存 A</text>
+    </g>
+    <g transform="translate(542 0)">
+      <text y="588" class="h3 green">世界服务</text>
+      <text x="402" y="588" class="code green" text-anchor="end">node.Service("world")</text>
+      <rect y="605" width="402" height="60" rx="8" fill="white" stroke="#acdacc"/>
+      <g transform="translate(17 622)" class="icon" stroke="#087c60">
+        <rect width="26" height="26" rx="4"/>
+        <path d="M0 9H26M9 9V26"/>
+      </g>
+      <text x="57" y="642" class="code">Scoped[*Cache]()</text>
+      <text x="382" y="642" class="green h3" text-anchor="end">缓存 B</text>
+    </g>
   </g>
 
-  <!-- 只有构建全部成功后才能读取实例表。 -->
-  <path d="M24 484H736"/>
-  <text x="24" y="517" class="heading"><tspan class="api">Resolve[T]</tspan>　按类型读取</text>
-  <text x="736" y="517" text-anchor="end" class="note">全部构建成功后，实例表才可用</text>
-  <text x="24" y="553" class="code">di.Resolve[PlayerStore](node)</text>
-  <text x="24" y="593" class="code">di.Resolve[*MongoPlayerStore](node)</text>
-  <path class="instance" d="M355 548H395Q405 548 405 558V578Q405 588 395 588H355M405 568H464M457 563L464 568L457 573"/>
-  <rect x="475" y="535" width="261" height="66" rx="8" class="store"/>
-  <text x="605" y="561" text-anchor="middle" class="code shared">*MongoPlayerStore</text>
-  <text x="605" y="585" text-anchor="middle">两次读取共享同一实例</text>
+  <!-- 以玩家服务为入口，展示三条独立的运行时路径。 -->
+  <g>
+    <rect x="36" y="706" width="38" height="28" rx="7" fill="#08785f"/>
+    <text x="55" y="726" class="number">03</text>
+    <text x="86" y="728" class="h2">运行时入口</text>
+    <text x="964" y="726" class="muted small" text-anchor="end">以玩家服务为例，先查本地，未命中再查节点</text>
+    <path d="M330 687V756" fill="none" stroke="#10866b" stroke-width="2.4"/>
+    <circle cx="330" cy="756" r="4.5" fill="#10866b"/>
+    <path d="M330 756H194Q184 756 184 766V778" class="access"/>
+    <path d="M330 756H806Q816 756 816 766V778" class="access"/>
+    <circle cx="500" cy="756" r="4.5" fill="#10866b"/>
+    <path d="M500 756V778" class="access"/>
+
+    <g transform="translate(36 782)">
+      <rect width="296" height="160" rx="12" class="card"/>
+      <text x="18" y="34" class="h3 green">Resolve</text>
+      <text x="277" y="34" text-anchor="end" class="file">container.go</text>
+      <path d="M18 50H278" class="rule"/>
+      <text x="18" y="80" class="code">Resolve[*Cache](player)</text>
+      <text x="18" y="111" class="muted">无锁读取已发布的快照</text>
+      <text x="18" y="139" class="green">直接返回缓存 A</text>
+    </g>
+    <g transform="translate(352 782)">
+      <rect width="296" height="160" rx="12" class="card"/>
+      <text x="18" y="34" class="h3 green">Inject</text>
+      <text x="277" y="34" text-anchor="end" class="file">constructor.go</text>
+      <path d="M18 50H278" class="rule"/>
+      <text x="18" y="80" class="code">Inject(player, &amp;job)</text>
+      <text x="18" y="111" class="muted">给外部对象注入依赖</text>
+      <text x="18" y="139" class="green">调用方负责释放 job</text>
+    </g>
+    <g transform="translate(668 782)">
+      <rect width="296" height="160" rx="12" class="card"/>
+      <text x="18" y="34" class="h3 green">Use</text>
+      <text x="277" y="34" text-anchor="end" class="file">scope.go</text>
+      <path d="M18 50H278" class="rule"/>
+      <text x="18" y="80" class="code">Use(ctx, player, fn)</text>
+      <text x="18" y="111" class="muted">每次新建 Transient 实例</text>
+      <text x="18" y="139" class="green">回调结束自动清理</text>
+    </g>
+  </g>
+
+  <!-- 关闭顺序和跨包的所有权边界 -->
+  <g>
+    <rect x="36" y="970" width="38" height="28" rx="7" fill="#9b4b0e"/>
+    <text x="55" y="990" class="number">04</text>
+    <text x="86" y="992" class="h2">关闭与释放</text>
+    <text x="964" y="990" text-anchor="end" class="file">scope.go</text>
+    <rect x="36" y="1018" width="928" height="148" rx="12" fill="#fff7ed" stroke="#dfb079" stroke-width="1.5"/>
+    <text x="58" y="1053" class="h3 amber">Quiesce · 停止接收新请求</text>
+    <text x="58" y="1085" class="muted">等待正在执行的 Inject 和 Use 结束</text>
+    <path d="M444 1062H508" class="flow"/>
+    <text x="551" y="1053" class="h3 amber">Close · 先服务，后节点</text>
+    <text x="551" y="1085" class="muted">按构造逆序关闭 DI 持有的 io.Closer</text>
+    <path d="M58 1106H942" stroke="#ebcea6"/>
+    <text x="58" y="1142">Supply 的实例由外部释放。App 接管的组件由 Stop 释放，DI 不重复关闭。</text>
+  </g>
 </svg>

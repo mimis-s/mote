@@ -1,213 +1,242 @@
 package di_test
 
 import (
+	"context"
 	"errors"
 	"io"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mimis-s/mote/framework/di"
 )
 
-func register(t *testing.T, scope *di.Container, providers ...di.Provider) {
+type probe struct{ log *closeLog }
+
+func (p *probe) Constructor(log *closeLog)   { p.log = log }
+func (p *probe) Name() string                { return "probe" }
+func (p *probe) Init(context.Context) error  { panic("容器不应初始化组件") }
+func (p *probe) Start(context.Context) error { panic("容器不应启动组件") }
+func (p *probe) Stop(context.Context) error  { panic("容器不应停止组件") }
+func (p *probe) Close() error {
+	p.log.events = append(p.log.events, "probe.close")
+	return nil
+}
+
+type factory[T any] func() (T, error)
+
+func (f factory[T]) Constructor() (T, error) { return f() }
+
+func supplyProbe(p *probe) factory[*probe] {
+	return func() (*probe, error) { return p, nil }
+}
+
+func checkEvents(t *testing.T, got []string, want ...string) {
 	t.Helper()
-	if err := scope.Add(providers...); err != nil {
-		t.Fatal(err)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("执行顺序为 %v，期望 %v", got, want)
 	}
 }
 
-func resolve[T any](t *testing.T, scope *di.Container) T {
-	t.Helper()
-	v, err := di.Resolve[T](scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v
+type named interface{ Name() string }
+
+type closeLog struct{ events []string }
+type connection struct{ log *closeLog }
+
+func (c *connection) Constructor(log *closeLog) { c.log = log }
+func (c *connection) Close() error {
+	c.log.events = append(c.log.events, "connection.close")
+	return nil
 }
 
-type limitedReaderConstructor struct{}
+type session struct{ conn *connection }
 
-func (limitedReaderConstructor) Constructor(base di.Parent[io.Reader]) (io.Reader, error) {
-	return io.LimitReader(base.Value, 10), nil
+func (s *session) Constructor(c *connection) { s.conn = c }
+func (s *session) Close() error {
+	s.conn.log.events = append(s.conn.log.events, "session.close")
+	return nil
 }
 
-func TestServiceOverrideIsolation(t *testing.T) {
-	node := di.NewNode()
-	player, world := node.Service("player"), node.Service("world")
-	// 先登记服务，后登记节点，避免依赖模块的注册顺序。
-	register(t, player, di.Provide(limitedReaderConstructor{}))
-	register(t, world, di.Bind[io.Seeker, *strings.Reader]())
-	ctor := &textConstructor{}
-	register(t, node, di.Provide(consumerConstructor{}), di.Bind[io.Reader, *strings.Reader](), di.Provide(ctor))
-	if err := node.Build(); err != nil {
-		t.Fatal(err)
-	}
+type cursor struct{ session *session }
 
-	base := resolve[*strings.Reader](t, node)
-	view := resolve[io.Reader](t, player).(*io.LimitedReader)
-	if view.R != base || resolve[io.Reader](t, world) != base || resolve[io.Reader](t, node) != base {
-		t.Fatal("覆盖接口只应改变玩家服务的视图")
-	}
-	if resolve[io.Seeker](t, world) != base || ctor.calls != 1 {
-		t.Fatal("服务绑定应复用节点构造的实例")
-	}
-	if _, err := di.Resolve[io.Seeker](player); err == nil {
-		t.Fatal("玩家服务不能读取世界服务的绑定")
-	}
-	if _, err := di.Resolve[di.Parent[io.Reader]](player); err == nil {
-		t.Fatal("父级参数不应写入实例表")
-	}
-	if c := resolve[*consumer](t, player); c.reader != base || c != resolve[*consumer](t, node) {
-		t.Fatal("节点构造器只能使用节点自身的依赖")
-	}
+func (c *cursor) Constructor(s *session) { c.session = s }
+func (c *cursor) Close() error {
+	c.session.conn.log.events = append(c.session.conn.log.events, "cursor.close")
+	return io.ErrClosedPipe
 }
 
-func TestServiceShadowsNodeWithSupplyAndBind(t *testing.T) {
-	node := di.NewNode()
-	player, world := node.Service("player"), node.Service("world")
-	base, local := strings.NewReader("node"), strings.NewReader("player")
-	register(t, node, di.Supply(base), di.Bind[io.Reader, *strings.Reader]())
-	register(t, player, di.Provide(consumerConstructor{}), di.Bind[io.Reader, *strings.Reader](), di.Supply(local))
-	if err := node.Build(); err != nil {
-		t.Fatal(err)
-	}
-	if resolve[*strings.Reader](t, player) != local || resolve[io.Reader](t, player) != local ||
-		resolve[*consumer](t, player).reader != local {
-		t.Fatal("服务内的接口绑定和构造器都应使用本地实例")
-	}
-	if resolve[io.Reader](t, node) != base || resolve[io.Reader](t, world) != base {
-		t.Fatal("本地注册不应改变节点和其他服务的接口绑定")
-	}
-}
-
-func TestInheritedAliasUsesNodeTarget(t *testing.T) {
+func TestCloserOwnership(t *testing.T) {
+	ctx := context.Background()
+	log := &closeLog{}
 	node := di.NewNode()
 	player := node.Service("player")
-	base := strings.NewReader("node")
-	register(t, node, di.Supply(base), di.Bind[io.Reader, *strings.Reader]())
-	register(t, player, di.Provide(&textConstructor{}), di.Provide(consumerConstructor{}))
+	register(t, node, di.Supply(log), di.Bind[io.Closer, *connection](), di.Single[*connection]())
+	register(t, player, di.Scoped[*session](), di.Transient[*cursor]())
+	register(t, node.Service("borrowed"), di.Supply(&connection{log: log}))
 	if err := node.Build(); err != nil {
 		t.Fatal(err)
 	}
-	if resolve[*strings.Reader](t, player) == base || resolve[*consumer](t, player).reader != base {
-		t.Fatal("覆盖具体类型不应改变从节点继承的接口绑定")
+	failure := errors.New("查询失败")
+	err := di.Use(ctx, player, func(*cursor) error { return failure })
+	if !errors.Is(err, failure) || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("未保留业务和关闭错误：%v", err)
 	}
+	checkEvents(t, log.events, "cursor.close")
+	if err := player.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkEvents(t, log.events, "cursor.close", "session.close")
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkEvents(t, log.events, "cursor.close", "session.close", "connection.close")
 }
 
-type configOverride struct{}
-type serviceSuffix string
+type failedStore struct{}
 
-func (configOverride) Constructor(base di.Parent[*config], suffix serviceSuffix) (*config, error) {
-	return &config{name: base.Value.name + string(suffix)}, nil
-}
+func (*failedStore) Constructor(*session) error { return io.ErrUnexpectedEOF }
 
-type configOverrideDeps struct {
-	Base di.Parent[*config]
-}
-
-type fieldOverride struct{}
-
-func (fieldOverride) Constructor(d configOverrideDeps) (*config, error) {
-	return &config{name: d.Base.Value.name + "-world"}, nil
-}
-
-func TestServiceLocalDependencies(t *testing.T) {
+func TestCloserReleasedOnBuildFailure(t *testing.T) {
+	log := &closeLog{}
 	node := di.NewNode()
-	player, world := node.Service("player"), node.Service("world")
-	register(t, node, di.Supply(&config{name: "node"}))
-	register(t, player, di.Provide(nameConstructor{}), di.Provide(configOverride{}), di.Supply(serviceSuffix("-player")))
-	register(t, world, di.Provide(nameConstructor{}), di.Provide(fieldOverride{}))
+	register(t, node, di.Supply(log), di.SingleProvide(factory[*connection](func() (*connection, error) {
+		return &connection{log: log}, nil
+	})))
+	register(t, node.Service("player"), di.Scoped[*failedStore](), di.Scoped[*session]())
+	if err := node.Build(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("构造错误丢失：%v", err)
+	}
+	checkEvents(t, log.events, "session.close", "connection.close")
+}
+
+func TestConstructorPanicClosesEarlierFactoryResults(t *testing.T) {
+	log := &closeLog{}
+	node := di.NewNode()
+	register(t, node,
+		di.Provide(factory[*connection](func() (*connection, error) {
+			return &connection{log: log}, nil
+		})),
+		di.Provide(factory[int](func() (int, error) { panic("构造异常") })),
+	)
+	if err := node.Build(); err == nil || !strings.Contains(err.Error(), "构造异常") {
+		t.Fatalf("应报告构造异常，得到 %v", err)
+	}
+	checkEvents(t, log.events, "connection.close")
+}
+
+func TestStandaloneObjectLifetime(t *testing.T) {
+	node := di.NewNode()
+	log := &closeLog{}
+	register(t, node, di.Supply(log), di.Single[*probe]())
+	service := node.Service("player")
+	register(t, service, di.Scoped[*connection](), di.Transient[*probe]())
 	if err := node.Build(); err != nil {
 		t.Fatal(err)
 	}
-	if resolve[string](t, player) != "node-player" || resolve[string](t, world) != "node-world" {
-		t.Fatal("多形参和依赖结构体均应支持包装父级实例")
+	if err := di.Use(context.Background(), service, func(*probe) error { return nil }); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := di.Resolve[string](node); err == nil {
-		t.Fatal("节点不能读取服务私有实例")
-	}
-}
-
-func TestInvalidServicePlanRunsNoConstructors(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		providers []di.Provider
-		want      string
-	}{
-		{"同层重复注册", []di.Provider{di.Provide(limitedReaderConstructor{}), di.Supply[io.Reader](strings.NewReader(""))}, "duplicate provider"},
-		{"缺少父级实例", []di.Provider{di.Provide(fieldOverride{})}, "no parent provider"},
-		{"读取其他父级类型", []di.Provider{di.Provide(neverCalled[di.Parent[string], io.Reader]{})}, "requires a constructor returning string"},
-		{"直接注册包装", []di.Provider{di.Supply(di.Parent[string]{})}, "only valid as a constructor parameter"},
-		{"覆盖自环", []di.Provider{di.Provide(neverCalled[io.Reader, io.Reader]{})}, "use Parent[io.Reader]"},
-		{"依赖兄弟服务", []di.Provider{di.Provide(nameConstructor{})}, "no provider for"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			node := di.NewNode()
-			register(t, node.Service("world"), di.Provide(configConstructor{}))
-			register(t, node.Service("player"), tc.providers...)
-			register(t, node, di.Provide(neverCalled[struct{}, int]{}), di.Supply[io.Reader](strings.NewReader("")))
-			err := node.Build()
-			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "player") {
-				t.Fatalf("Build() = %v，期望包含 player 和 %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestNodeCannotDependOnService(t *testing.T) {
-	node := di.NewNode()
-	register(t, node, di.Provide(nameConstructor{}))
-	register(t, node.Service("player"), di.Provide(configConstructor{}))
-	if err := node.Build(); err == nil || !strings.Contains(err.Error(), "no provider for") {
-		t.Fatalf("节点不应依赖子服务的配置，得到 %v", err)
-	}
-}
-
-func TestServiceFailureDoesNotPublishAnyScope(t *testing.T) {
-	node := di.NewNode()
-	world, player := node.Service("world"), node.Service("player")
-	failure := errors.New("存储构造失败")
-	ctor := &storeConstructor{err: failure}
-	register(t, node, di.Supply(&config{name: "local"}))
-	register(t, world, di.Provide(nameConstructor{}))
-	register(t, player, di.Provide(ctor))
-	if err := node.Build(); !errors.Is(err, failure) || !strings.Contains(err.Error(), "player") {
-		t.Fatalf("预期玩家服务构造失败，得到 %v", err)
-	}
-	for _, scope := range []*di.Container{node, world, player} {
-		if _, err := di.Resolve[*config](scope); err == nil {
-			t.Fatal("部分成功时任何作用域均不可读")
+	checkEvents(t, log.events, "probe.close")
+	for i := 0; i < 2; i++ {
+		if err := node.Close(); err != nil {
+			t.Fatal(err)
 		}
 	}
-	ctor.err = nil
-	if err := node.Build(); err != nil || resolve[string](t, world) != "local" {
-		t.Fatalf("节点重试失败，得到 %v", err)
+	checkEvents(t, log.events, "probe.close", "connection.close", "probe.close")
+	if _, err := di.Resolve[*probe](node); err == nil {
+		t.Fatal("关闭后不能再解析对象")
+	}
+	if err := node.Build(); err == nil {
+		t.Fatal("关闭后不能重新构建")
+	}
+	if err := di.Use(context.Background(), service, func(*probe) error { return nil }); err == nil {
+		t.Fatal("关闭后不能再使用一次性对象")
 	}
 }
 
-type registrationProbe struct{ node *di.Container }
+type blockingInjection struct{ entered, leave chan struct{} }
 
-func (p registrationProbe) Constructor() (bool, error) {
-	return p.node.Build() != nil && p.node.Service("player").Add(di.Supply(1)) != nil, nil
-}
+func (b *blockingInjection) Constructor(*connection) { close(b.entered); <-b.leave }
 
-func TestServiceRegistrationWindow(t *testing.T) {
+func TestQuiesceWaitsForInject(t *testing.T) {
 	node := di.NewNode()
-	player := node.Service("player")
-	if node.Service("") != nil || player.Service("nested") != nil || player.Build() == nil {
-		t.Fatal("只允许创建有名字的两级作用域，由节点统一构建")
-	}
-	register(t, node, di.Provide(registrationProbe{node}))
+	log := &closeLog{}
+	register(t, node, di.Supply(log), di.Single[*connection]())
 	if err := node.Build(); err != nil {
 		t.Fatal(err)
 	}
-	if !resolve[bool](t, player) {
-		t.Fatal("构建过程中不能再次构建或修改声明")
+	target := &blockingInjection{make(chan struct{}), make(chan struct{})}
+	done := make(chan error, 1)
+	go func() { done <- di.Inject(node, target) }()
+	select {
+	case <-target.entered:
+	case err := <-done:
+		t.Fatalf("提前退出：%v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("注入超时")
 	}
-	if node.Service("player") != player || player.Add(di.Supply(1)) == nil {
-		t.Fatal("已有服务应复用且冻结")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := node.Quiesce(ctx)
+	close(target.leave)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("应等待注入完成：%v", err)
 	}
-	if late := node.Service("late"); late != nil || late.Add(di.Supply(1)) == nil {
-		t.Fatal("构建后不能新增服务")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	checkEvents(t, log.events)
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkEvents(t, log.events, "connection.close")
+}
+
+func TestConcurrentResolveAndClose(t *testing.T) {
+	node := di.NewNode()
+	service := node.Service("player")
+	cfg := &config{}
+	register(t, node, di.Supply(cfg))
+	if err := node.Build(); err != nil {
+		t.Fatal(err)
+	}
+	var ready, done sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		ready.Add(1)
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			v, err := di.Resolve[*config](service)
+			if err != nil || v != cfg {
+				t.Errorf("继承失败：%v", err)
+			}
+			ready.Done()
+			for j := 0; j < 10000; j++ {
+				v, err := di.Resolve[*config](service)
+				if err != nil {
+					return
+				}
+				if v != cfg {
+					t.Error("解析结果发生变化")
+					return
+				}
+			}
+		}()
+	}
+	ready.Wait()
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	done.Wait()
+	if _, err := di.Resolve[*config](service); err == nil {
+		t.Fatal("服务关闭后不应回退至节点")
+	}
+	if resolve[*config](t, node) != cfg {
+		t.Fatal("节点应保持可用")
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

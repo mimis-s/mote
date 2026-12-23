@@ -1,0 +1,109 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/mimis-s/mote/framework/di"
+)
+
+// Component 由应用按依赖顺序初始化、启动，按相反顺序释放。
+// Init 失败时自行清理。Init 成功后，即使 Start 失败也会调用 Stop。
+type Component interface {
+	Init(context.Context) error
+	Start(context.Context) error
+	Stop(context.Context) error
+}
+
+// Drainer 可选。正常关闭时，所有组件排空后才开始释放资源。
+type Drainer interface {
+	Drain(context.Context) error
+}
+
+type step struct {
+	name      string
+	component Component
+	scope     *di.Container
+}
+
+// 只接管实现组件接口的实例。普通资源继续由容器关闭。
+type componentOwner struct{ app *Application }
+
+func (o componentOwner) Take(scope *di.Container, name string, value any) bool {
+	component, ok := value.(Component)
+	if ok {
+		o.app.steps = append(o.app.steps, step{name, component, scope})
+	}
+	return ok
+}
+
+// Open 让一次性组件复用相同的启停规则，回调结束后由 Use 调用释放函数。
+func (o componentOwner) Open(ctx context.Context, name string, value any) (func() error, error) {
+	component, ok := value.(Component)
+	if !ok {
+		return nil, nil
+	}
+	steps := []step{{name: name, component: component}}
+	n, err := startSteps(ctx, steps)
+	return func() error {
+		cleanup, cancel := o.app.cleanupContext(ctx)
+		defer cancel()
+		if err != nil {
+			return stopSteps(cleanup, steps[:n])
+		}
+		return errors.Join(drainSteps(cleanup, steps), stopSteps(cleanup, steps))
+	}, err
+}
+
+func (s step) call(ctx context.Context, phase string, fn func(context.Context) error) (err error) {
+	// 单个组件的异常不能阻断其他组件的回滚和释放。
+	defer func() {
+		if cause := recover(); cause != nil {
+			err = fmt.Errorf("app: %s %s panic: %v", s.name, phase, cause)
+		}
+	}()
+	if err := fn(ctx); err != nil {
+		return fmt.Errorf("app: %s %s: %w", s.name, phase, err)
+	}
+	return nil
+}
+
+// 返回已经处理的前缀长度。Start 失败时当前组件也在清理范围内。
+func startSteps(ctx context.Context, steps []step) (int, error) {
+	for i, s := range steps {
+		if err := ctx.Err(); err != nil {
+			return i, err
+		}
+		if err := s.call(ctx, "Init", s.component.Init); err != nil {
+			return i, err
+		}
+		if err := ctx.Err(); err != nil {
+			return i + 1, err
+		}
+		if err := s.call(ctx, "Start", s.component.Start); err != nil {
+			return i + 1, err
+		}
+	}
+	return len(steps), ctx.Err()
+}
+
+func drainSteps(ctx context.Context, steps []step) error {
+	var errs []error
+	for i := len(steps) - 1; i >= 0; i-- {
+		s := steps[i]
+		if d, ok := s.component.(Drainer); ok {
+			errs = append(errs, s.call(ctx, "Drain", d.Drain))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func stopSteps(ctx context.Context, steps []step) error {
+	var errs []error
+	for i := len(steps) - 1; i >= 0; i-- {
+		s := steps[i]
+		errs = append(errs, s.call(ctx, "Stop", s.component.Stop))
+	}
+	return errors.Join(errs...)
+}

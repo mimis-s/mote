@@ -2,7 +2,7 @@
 
 [服务端架构](architecture.md) · [运行模式](deployment.md) · [共享协议](../protocol.md)
 
-以下目录为计划新增的 Go 工程文件。仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，游戏业务放在 `internal/`。单点和集群共用[同一启动入口](startup.md)。
+已实现的包见 [App](../../framework/app/README.md) 和 [DI](../../framework/di/README.md)。下图只列出包的职责和后续规划，包内文件以各自 README 为准。仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，游戏业务放在 `internal/`。单点和集群共用[同一启动入口](startup.md)。
 
 ```text
 mote/
@@ -13,15 +13,8 @@ mote/
 │   ├── mote/main.go                 # 读取模式、进程角色、信号与停服
 │   └── bot/main.go                  # 跨网关、地图与比赛压测
 ├── framework/                       # 通用框架，不导入本项目 internal 包
-│   ├── app/
-│   │   ├── application.go           # 进程生命周期和启动失败清理
-│   │   ├── component.go             # 组件初始化、启动和停止
-│   │   └── root.go                  # RootActor，按服务工厂创建子 Actor
-│   ├── di/                          # 自研轻量级依赖注入容器
-│   │   ├── container.go             # 登记构造函数、配置值与接口绑定
-│   │   ├── scope.go                 # 父子作用域查找、隐式覆盖和来源校验
-│   │   ├── graph.go                 # 解析依赖、检查环与输出错误链
-│   │   └── build.go                 # 按需构造并复用共享实例
+│   ├── app/                         # 已实现，应用启停与组件钩子
+│   ├── di/                          # 已实现，对象注册、构建、注入与释放
 │   ├── config/                      # 启动参数、配置加载与校验
 │   ├── logger/                      # 启动日志与正式日志
 │   ├── actor/                       # 运行时，不引用游戏业务包
