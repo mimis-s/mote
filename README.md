@@ -2,7 +2,7 @@
 
 面向网页玩家的 MMO 框架。Go 服务端采用 Actor 模型，支持单点本地调用和 Kubernetes 集群 RPC/MQ 通信。Phaser 网页客户端使用 Protobuf 登录、游玩和观看比赛回放。业务数据和回放存入 MongoDB。
 
-**当前为设计阶段，尚无可运行程序。** 文档中的工程目录和验收用例均为后续开发计划。
+**当前进度**　[最小版 DI 容器](framework/di/README.md)已可独立测试。游戏服务端和客户端仍在设计阶段。
 
 ## 服务端
 
@@ -12,7 +12,7 @@
 | --- | --- |
 | [服务端框架设计](docs/server/architecture.md) | Actor 职责、地图模拟、账号、区服与 MongoDB |
 | [01 启服与组件生命周期](docs/server/startup.md) | 已确认的框架选择、服务 Actor 树和启服草案 |
-| [DI 容器的依赖注册与解析](framework/di/README.md) | 显式覆盖、作用域查找、依赖图、实例复用 |
+| [DI 容器的依赖注册与解析](framework/di/README.md) | 隐式覆盖、作用域查找、依赖图、实例复用 |
 | [组件生命周期与启停编排](framework/di/lifecycle.md) | 初始化、就绪、启动回滚、Actor 排空和优雅停服 |
 | [泛型 Actor 工厂](docs/server/actor-factory.md) | 启动期注入、运行期创建、独立微基准 |
 | [单点与集群部署](docs/server/deployment.md) | 本地调用、RPC/MQ、分片归属、故障接管 |

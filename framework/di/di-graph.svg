@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="624" viewBox="0 0 760 624" role="img" aria-labelledby="title desc">
+  <title id="title">Mote 节点容器的依赖注入流程</title>
+  <desc id="desc">Add 登记两个构造器、一个接口绑定和一个配置实例。Build 校验依赖图，先把配置注入 StoreDeps.Config，构造 MongoPlayerStore，再把 PlayerStore 接口和原配置作为两个形参传给玩家构造器。构建成功后，Resolve 通过接口和具体类型取得同一个存储对象。</desc>
+  <style>
+    svg {
+      --paper: #ffffff; --ink: #172d43; --muted: #465e73; --rule: #d3dee8;
+      --blue: #245ca8; --blue-bg: #f1f6ff; --blue-edge: #8fafe1;
+      --green: #08735f; --green-bg: #eaf8f3; --green-edge: #67b49e;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --paper: #101923; --ink: #eaf1fa; --muted: #b3c4d6; --rule: #384c60;
+        --blue: #9bc5ff; --blue-bg: #192c44; --blue-edge: #577eba;
+        --green: #75dec1; --green-bg: #12352f; --green-edge: #488e7f;
+      }
+    }
+    text { font: 14px "Microsoft YaHei", "PingFang SC", sans-serif; fill: var(--ink); }
+    .code { font: 15px Consolas, "Liberation Mono", monospace; }
+    .heading { font-size: 17px; font-weight: 600; }
+    .note { fill: var(--muted); }
+    .api { fill: var(--blue); font-weight: 600; }
+    .shared { fill: var(--green); font-weight: 600; }
+    .paper { fill: var(--paper); stroke: var(--rule); }
+    .input { fill: var(--blue-bg); stroke: var(--blue-edge); }
+    .store { fill: var(--green-bg); stroke: var(--green-edge); }
+    path { fill: none; stroke: var(--rule); stroke-linecap: round; stroke-linejoin: round; }
+    .config { stroke: var(--blue); stroke-width: 1.8; }
+    .instance { stroke: var(--green); stroke-width: 1.8; }
+  </style>
+  <rect x="1" y="1" width="758" height="622" rx="14" class="paper"/>
+  <text x="24" y="34" class="heading">节点容器</text>
+  <text x="736" y="34" class="code" text-anchor="end">node := di.NewNode()</text>
+  <path d="M1 52H759"/>
+
+  <!-- 登记顺序和实际构建顺序可以不同。 -->
+  <g transform="translate(24 0)">
+    <text y="82" class="heading"><tspan class="api">Add</tspan>　登记依赖</text>
+    <text x="712" y="82" text-anchor="end" class="note">只保存声明，暂不调用构造器</text>
+    <rect y="97" width="712" height="128" rx="8" class="input"/>
+    <path d="M446 110V212"/>
+    <text x="16" y="122" class="code"><tspan class="api">Provide</tspan>(PlayerConstructor{})</text>
+    <text x="16" y="151" class="code"><tspan class="shared">Bind</tspan>[PlayerStore, *MongoPlayerStore]()</text>
+    <text x="16" y="180" class="code"><tspan class="api">Provide</tspan>(StoreConstructor{})</text>
+    <text x="16" y="209" class="code"><tspan class="api">Supply</tspan>(cfg)</text>
+    <text x="464" y="122">玩家构造器，接收两个参数</text>
+    <text x="464" y="151">将接口绑定到具体类型</text>
+    <text x="464" y="180">存储构造器，接收依赖结构体</text>
+    <text x="464" y="209">已有的配置实例</text>
+  </g>
+
+  <!-- 蓝线传递配置，绿线传递绑定后的存储实例。 -->
+  <text x="24" y="262" class="heading"><tspan class="api">Build</tspan>　校验并按依赖顺序构建</text>
+  <text x="736" y="262" text-anchor="end" class="note">检查签名、接口兼容性、重复注册、缺失和循环依赖</text>
+  <g text-anchor="middle">
+    <rect x="24" y="297" width="122" height="76" rx="8" class="input"/>
+    <text x="85" y="327" class="code api">*Config</text>
+    <text x="85" y="352">复用配置</text>
+    <path class="config" d="M156 335H193M186 330L193 335L186 340"/>
+
+    <rect x="204" y="282" width="230" height="138" rx="9" class="store"/>
+    <text x="319" y="308" class="code">StoreDeps.Config</text>
+    <text x="319" y="334" class="code shared">*MongoPlayerStore</text>
+    <path class="instance" stroke-dasharray="4 5" d="M220 350H418"/>
+    <text x="319" y="375">同一实例的接口别名</text>
+    <text x="319" y="401" class="code shared">PlayerStore</text>
+    <path class="instance" d="M444 383H505M498 378L505 383L498 388"/>
+
+    <rect x="516" y="282" width="220" height="180" rx="9" class="paper"/>
+    <text x="626" y="311" class="code">*Player</text>
+    <text x="626" y="337" class="code note">Constructor</text>
+    <path d="M517 351H735M517 411H735"/>
+    <text x="550" y="388" class="note">参数 1</text>
+    <text x="550" y="442" class="note">参数 2</text>
+    <text x="590" y="388" text-anchor="start" class="code shared">PlayerStore</text>
+    <text x="590" y="442" text-anchor="start" class="code api">*Config</text>
+    <path class="config" d="M85 383V429Q85 437 93 437H505M498 432L505 437L498 442"/>
+  </g>
+
+  <!-- 只有构建全部成功后才能读取实例表。 -->
+  <path d="M24 484H736"/>
+  <text x="24" y="517" class="heading"><tspan class="api">Resolve[T]</tspan>　按类型读取</text>
+  <text x="736" y="517" text-anchor="end" class="note">全部构建成功后，实例表才可用</text>
+  <text x="24" y="553" class="code">di.Resolve[PlayerStore](node)</text>
+  <text x="24" y="593" class="code">di.Resolve[*MongoPlayerStore](node)</text>
+  <path class="instance" d="M355 548H395Q405 548 405 558V578Q405 588 395 588H355M405 568H464M457 563L464 568L457 573"/>
+  <rect x="475" y="535" width="261" height="66" rx="8" class="store"/>
+  <text x="605" y="561" text-anchor="middle" class="code shared">*MongoPlayerStore</text>
+  <text x="605" y="585" text-anchor="middle">两次读取共享同一实例</text>
+</svg>

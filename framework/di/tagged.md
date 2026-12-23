@@ -31,35 +31,50 @@ type ReplayDB = di.Tagged[ReplayDBTag, *mongo.Database]
 假设两个逻辑库使用同一 MongoDB 部署、凭据和客户端配置。节点提供一个 [MongoDB 客户端](https://pkg.go.dev/go.mongodb.org/mongo-driver/v2/mongo#Client)，再通过 [Database](https://pkg.go.dev/go.mongodb.org/mongo-driver/v2/mongo#Client.Database) 获取两个数据库句柄。
 
 ```go
-func NewPlayerDB(c *mongo.Client, cfg *DBConfig) PlayerDB {
-    return PlayerDB{Value: c.Database(cfg.PlayerName)}
+type DBDeps struct {
+    Client *mongo.Client
+    Config *DBConfig
 }
 
-func NewReplayDB(c *mongo.Client, cfg *DBConfig) ReplayDB {
-    return ReplayDB{Value: c.Database(cfg.ReplayName)}
+type PlayerDBConstructor struct{}
+type ReplayDBConstructor struct{}
+
+func (PlayerDBConstructor) Constructor(d DBDeps) (PlayerDB, error) {
+    return PlayerDB{Value: d.Client.Database(d.Config.PlayerName)}, nil
 }
 
+func (ReplayDBConstructor) Constructor(d DBDeps) (ReplayDB, error) {
+    return ReplayDB{Value: d.Client.Database(d.Config.ReplayName)}, nil
+}
+```
+
+```go
 node.Add(
     di.Supply(cfg), // *DBConfig
     di.Supply(client), // 此例借用外部已初始化的 *mongo.Client
-    di.Provide(NewPlayerDB),
-    di.Provide(NewReplayDB),
+    di.Provide(PlayerDBConstructor{}),
+    di.Provide(ReplayDBConstructor{}),
 )
 ```
 
 建议在存储适配器的构造函数处取出实际句柄。Actor 只依赖职责明确的存储接口。
 
 ```go
-func NewPlayerStore(db PlayerDB) PlayerStore {
-    return &MongoPlayerStore{db: db.Value}
+type PlayerStoreConstructor struct{}
+type ReplayStoreConstructor struct{}
+
+func (PlayerStoreConstructor) Constructor(d struct{ DB PlayerDB }) (PlayerStore, error) {
+    return &MongoPlayerStore{db: d.DB.Value}, nil
 }
 
-func NewReplayStore(db ReplayDB) ReplayStore {
-    return &MongoReplayStore{db: db.Value}
+func (ReplayStoreConstructor) Constructor(d struct{ DB ReplayDB }) (ReplayStore, error) {
+    return &MongoReplayStore{db: d.DB.Value}, nil
 }
+```
 
-player.Add(di.Provide(NewPlayerStore))
-arena.Add(di.Provide(NewReplayStore))
+```go
+player.Add(di.Provide(PlayerStoreConstructor{}))
+arena.Add(di.Provide(ReplayStoreConstructor{}))
 ```
 
 上面假定 `player` 和 `arena` 分别是玩家与赛场服务作用域。运行时的依赖路径如下。
@@ -80,17 +95,20 @@ ReplayActor → ReplayDeps → ReplayStore → ReplayDB ─┘
 4. **校验**　包装值本身是结构体，即使 `Value` 为 nil 也能构造成功。需要非空资源时由构造函数校验，并通过 `(PlayerDB, error)` 报错。库名为空、两个用途误配到同一库等问题也需要配置校验。
 5. **运行**　启服时装配存储适配器和 Actor 工厂。处理消息时直接调用已注入的接口，无需查询标记或 DI 容器。
 
-同一类型键的不同作用域实现通过 `Override` 选择。不同标记并存用普通 `Provide`。例如给赛场服务单独切换回放库，同时继承原节点的玩家库。
+服务用 `Provide` 登记同一标记类型即可覆盖节点绑定。例如给赛场服务单独切换回放库，同时继承节点的玩家库。
 
 ```go
-arena.Add(di.Override[ReplayDB](
-    func(c *mongo.Client, cfg *DBConfig) ReplayDB {
-        return ReplayDB{Value: c.Database(cfg.ArenaReplayName)}
-    },
-))
+type ArenaReplayConstructor struct{}
+
+func (ArenaReplayConstructor) Constructor(c *mongo.Client, cfg *DBConfig) (ReplayDB, error) {
+    return ReplayDB{Value: c.Database(cfg.ArenaReplayName)}, nil
+}
+
+// 在赛场服务登记时调用
+arena.Add(di.Provide(ArenaReplayConstructor{}))
 ```
 
-依赖它的 `NewReplayStore` 必须在赛场作用域登记才能使用此覆盖。若它在节点上登记，仍然解析节点的 `ReplayDB`。需要复用原句柄时，参数用 `di.Parent[ReplayDB]`。
+依赖它的 `ReplayStoreConstructor` 必须在赛场作用域登记才能使用此覆盖。若它在节点上登记，仍然解析节点的 `ReplayDB`。需要复用原句柄时，参数用 `di.Parent[ReplayDB]`。
 
 ## 4. 使用边界和验收
 
@@ -99,7 +117,7 @@ arena.Add(di.Override[ReplayDB](
 | 把 `ReplayDB` 直接传给要求 `PlayerDB` 的函数 | 编译期类型不匹配 |
 | 漏注册 `PlayerDB`，只登记 `ReplayDB` | 需要玩家存储时，启服校验报依赖缺失 |
 | 同层两次提供 `PlayerDB` | 报重复绑定 |
-| 赛场通过普通注册替换节点的 `ReplayDB` | 报隐式覆盖 |
+| 赛场服务登记自己的 `ReplayDB` | 赛场使用本地回放库，其他服务仍继承节点回放库 |
 | 两个合法的标记被配置为相同库名 | 类型系统无法识别。若要求物理隔离，由配置校验拦截 |
 | 需要按运行时的区服 ID 选择数据库 | 注入 `RealmDBRouter`，由路由器管理映射和资源回收 |
 

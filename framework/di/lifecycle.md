@@ -32,7 +32,7 @@ node.Add(
 player := node.Service("player")
 player.Add(
     di.ScopeProvide(NewPlayerCache),   // *PlayerCache，由玩家服务启停
-    di.Provide(NewPlayerStore),        // 借用连接池和缓存，没有独立启停动作
+    di.Provide(PlayerStoreConstructor{}), // 借用连接池和缓存，没有独立启停动作
 )
 ```
 
@@ -49,7 +49,7 @@ player.Add(
 
 - `SingleProvide` 只允许在节点登记，`ScopeProvide` 只允许在服务登记。放错层直接返回错误，不自动提升到父级。两者都作为所选作用域的启动入口，避免无人注入的后台组件漏启动。
 - 受管构造函数的声明返回类型必须实现 `Component`，否则在构造前报错。需要给业务暴露较窄的接口时，先注册受管实现，再用 `Bind` 建立别名。仅对明确受管的对象检查可选的 `Drainer`。
-- `ScopeProvide` 不隐含覆盖权限。普通覆盖继续使用 `Override[T](ctor)`。若覆盖产生一个独立受管资源，建议显式写成 `Override[T](di.ScopeProvide(ctor))`，父子资源分别清理。借用父对象的日志视图无需再登记启停。
+- `ScopeProvide` 与 `Provide` 遵循相同的隐式覆盖规则。服务登记同类型的独立受管资源时，节点和服务分别清理各自的资源。借用父对象的日志视图用 `Provide` 登记即可。
 - 注册入口只决定归属。每个组件必须等依赖启动完成后才能执行 `Init`，所有必要服务确认就绪后才开放业务。
 
 ### 2.2 组件接口与执行约定
