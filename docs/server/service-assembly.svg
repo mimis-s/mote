@@ -1,0 +1,224 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1460" width="1080" height="1460" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">Mote 服务注册、依赖装配与 Actor 激活</title>
+  <desc id="desc">Builder 调用各服务的 Name 和 Register。每个服务有独立的 DI Scope，继承节点共享资源。服务用已解析的依赖装配强类型工厂，将工厂和服务归属安装到唯一的 ActorRuntime。收到消息时先按类型和 ID 查实例，未激活时才调用工厂。停服先排空实例，再卸载工厂，最后释放作用域。</desc>
+  <defs>
+    <style>
+      text { font: 19px "Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif; fill:#152c49 }
+      .heading { font-size:32px; font-weight:700 }
+      .section { font-size:24px; font-weight:700 }
+      .label { font-size:20px; font-weight:700 }
+      .mono,.num { font-family:Consolas,"SFMono-Regular","Liberation Mono",monospace; font-size:20px; font-weight:bold }
+      .num { font-size:18px; fill:white; text-anchor:middle }
+      .small { font-size:17px }
+      .muted { fill:#49617a }
+      .white { fill:white }
+      .blue { fill:#2458ac }
+      .teal { fill:#006956 }
+      .purple { fill:#6044a8 }
+      .rust { fill:#9a4a12 }
+      .center { text-anchor:middle }
+      .right { text-anchor:end }
+      .box { fill:#fff; stroke:#c5d3e2; stroke-width:1.6 }
+      .line,.flow,.share,.install,.send,.icon { fill:none; stroke-width:2.5; stroke-linejoin:round; stroke-linecap:round }
+      .line,.flow { stroke:#53708f }
+      .flow { marker-end:url(#arrow) }
+      .share { stroke:#2676bc; marker-end:url(#blue) }
+      .install { stroke:#087e69; marker-end:url(#green) }
+      .send { stroke:#6f52b0; marker-end:url(#violet) }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="9" refY="5" orient="auto">
+      <path d="M0 0 10 5 0 10 2 5Z" fill="#53708f"/>
+    </marker>
+    <marker id="blue" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="9" refY="5" orient="auto">
+      <path d="M0 0 10 5 0 10 2 5Z" fill="#2676bc"/>
+    </marker>
+    <marker id="green" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="9" refY="5" orient="auto">
+      <path d="M0 0 10 5 0 10 2 5Z" fill="#087e69"/>
+    </marker>
+    <marker id="violet" viewBox="0 0 10 10" markerWidth="7" markerHeight="7" refX="9" refY="5" orient="auto">
+      <path d="M0 0 10 5 0 10 2 5Z" fill="#6f52b0"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="1078" height="1458" rx="22" fill="#f7f9fc" stroke="#d4deeb" stroke-width="2"/>
+  <g transform="translate(40 32)">
+    <path d="M0 24 24 36 48 24V34L24 46 0 34Z" fill="#133968"/>
+    <path d="M0 12 24 24 48 12V22L24 34 0 22Z" fill="#2772d3"/>
+    <path d="M0 10 24 0 48 10 24 21Z" fill="#34af9a"/>
+  </g>
+  <text x="108" y="58" class="heading">服务注册、依赖装配与 Actor 激活</text>
+  <text x="109" y="90" class="muted">一个进程运行一个节点，多个服务共用一个 ActorRuntime</text>
+  <text x="1040" y="53" class="mono muted right">MOTE / SERVER</text>
+  <text x="1040" y="87" class="right muted small">框架设计草案</text>
+  <path d="M40 113H1040" stroke="#d2deeb" stroke-width="1.6"/>
+
+  <!-- 注册入口：Service 只参与构建。 -->
+  <g>
+    <rect x="40" y="137" width="42" height="30" rx="7" fill="#2458ac"/>
+    <text x="61" y="158" class="num">01</text>
+    <text x="95" y="160" class="section">Service 注册</text>
+    <text x="1040" y="158" class="right muted">按部署配置选择服务，每个模块登记一次</text>
+
+    <rect x="40" y="187" width="320" height="166" rx="14" fill="#18375c"/>
+    <text x="62" y="224" class="mono white" style="font-size:23px">ApplicationBuilder</text>
+    <path d="M62 241H338" stroke="#547698"/>
+    <text x="62" y="273" class="white">Name</text>
+    <text x="158" y="273" class="white">确定服务名称</text>
+    <text x="62" y="307" class="white">Register</text>
+    <text x="158" y="307" class="white">登记依赖与工厂</text>
+    <text x="62" y="335" class="small" style="fill:#c5def6">此时只收集声明，不创建 Actor</text>
+
+    <path d="M360 270H390" class="line"/>
+    <path d="M390 270V221Q390 211 400 211H425" class="flow"/>
+    <path d="M390 270H425" class="flow"/>
+    <path d="M390 270V319Q390 329 400 329H425" class="flow"/>
+    <circle cx="390" cy="270" r="4.8" fill="#53708f"/>
+    <g transform="translate(428 187)">
+      <rect width="612" height="48" rx="9" class="box"/>
+      <text x="18" y="31" class="mono blue">PlayerService</text>
+      <text x="218" y="31" class="muted">玩家服务</text>
+      <text x="592" y="31" class="mono right">PlayerActor</text>
+    </g>
+    <g transform="translate(428 246)">
+      <rect width="612" height="48" rx="9" class="box"/>
+      <text x="18" y="31" class="mono blue">WorldService</text>
+      <text x="218" y="31" class="muted">世界服务</text>
+      <text x="592" y="31" class="mono right">MapActor</text>
+    </g>
+    <g transform="translate(428 305)">
+      <rect width="612" height="48" rx="9" class="box"/>
+      <text x="18" y="31" class="mono blue">ArenaService</text>
+      <text x="218" y="31" class="muted">比赛服务</text>
+      <text x="592" y="31" class="mono right" style="font-size:18px">MatchActor · ReplayActor</text>
+    </g>
+  </g>
+
+  <!-- 装配入口：按服务取得依赖，工厂只捕获该服务的共享依赖。 -->
+  <g>
+    <rect x="40" y="383" width="42" height="30" rx="7" fill="#087e69"/>
+    <text x="61" y="404" class="num">02</text>
+    <text x="95" y="406" class="section">DI Scope 装配工厂</text>
+    <text x="1040" y="404" class="right muted">一个服务一个作用域，先查本地，再查节点</text>
+    <rect x="40" y="432" width="1000" height="74" rx="12" fill="#e9f2ff" stroke="#8bafe0" stroke-width="1.7"/>
+    <text x="61" y="476" class="label blue">Node Scope</text>
+    <text x="201" y="476" class="blue">节点共享</text>
+    <path d="M307 449V489" stroke="#9abde6" stroke-width="1.5"/>
+    <text x="343" y="476" class="mono blue">Config</text>
+    <text x="480" y="476" class="mono blue">Logger</text>
+    <text x="615" y="476" class="mono blue">MongoDB</text>
+    <text x="1016" y="476" class="mono blue right">ActorRuntime</text>
+
+    <path class="share" d="M200 507V545"/>
+    <path class="share" d="M540 507V545"/>
+    <path class="share" d="M880 507V545"/>
+    <text x="215" y="533" class="small blue">继承</text>
+    <text x="555" y="533" class="small blue">继承</text>
+    <text x="895" y="533" class="small blue">继承</text>
+    <g transform="translate(40 548)">
+      <rect width="320" height="234" rx="14" fill="#eff9f6" stroke="#64ae9e" stroke-width="1.7"/>
+      <text x="18" y="34" class="mono teal">player</text>
+      <text x="302" y="34" class="small teal right">服务作用域</text>
+      <path d="M18 50H302" stroke="#b1d7ce"/>
+      <text x="160" y="82" class="mono center" style="font-size:19px">PlayerStore · PlayerCache</text>
+      <path d="M160 94V112" class="install"/>
+      <text x="160" y="139" class="mono center">PlayerDeps</text>
+      <path d="M160 151V170" class="install"/>
+      <rect x="12" y="173" width="296" height="48" rx="8" fill="#076c5a"/>
+      <text x="160" y="204" class="mono center white" style="font-size:20px">PlayerFactory</text>
+    </g>
+    <g transform="translate(380 548)">
+      <rect width="320" height="234" rx="14" fill="#eff9f6" stroke="#64ae9e" stroke-width="1.7"/>
+      <text x="18" y="34" class="mono teal">world</text>
+      <text x="302" y="34" class="small teal right">服务作用域</text>
+      <path d="M18 50H302" stroke="#b1d7ce"/>
+      <text x="160" y="82" class="mono center" style="font-size:19px">MapStore · MapConfig</text>
+      <path d="M160 94V112" class="install"/>
+      <text x="160" y="139" class="mono center">MapDeps</text>
+      <path d="M160 151V170" class="install"/>
+      <rect x="12" y="173" width="296" height="48" rx="8" fill="#076c5a"/>
+      <text x="160" y="204" class="mono center white" style="font-size:20px">MapFactory</text>
+    </g>
+    <g transform="translate(720 548)">
+      <rect width="320" height="234" rx="14" fill="#eff9f6" stroke="#64ae9e" stroke-width="1.7"/>
+      <text x="18" y="34" class="mono teal">arena</text>
+      <text x="302" y="34" class="small teal right">服务作用域</text>
+      <path d="M18 50H302" stroke="#b1d7ce"/>
+      <text x="160" y="82" class="mono center" style="font-size:19px">MatchStore · ReplayStore</text>
+      <path d="M160 94V112" class="install"/>
+      <text x="160" y="139" class="mono center">MatchDeps / ReplayDeps</text>
+      <path d="M160 151V170" class="install"/>
+      <rect x="12" y="173" width="296" height="48" rx="8" fill="#076c5a"/>
+      <text x="160" y="204" class="mono center white" style="font-size:17px">MatchFactory · ReplayFactory</text>
+    </g>
+    <path d="M200 783V805Q200 816 211 816H869Q880 816 880 805V783" class="line" style="stroke:#087e69"/>
+    <path d="M540 783V888" class="install"/>
+    <circle cx="540" cy="816" r="5" fill="#087e69"/>
+    <text x="562" y="847" class="teal small">工厂与服务归属一起交给运行时</text>
+  </g>
+
+  <!-- 节点运行时：命中实例则直接投递，未命中才走创建路径。 -->
+  <g>
+    <rect x="40" y="842" width="42" height="30" rx="7" fill="#694ab1"/>
+    <text x="61" y="863" class="num">03</text>
+    <text x="95" y="865" class="section">ActorRuntime 按需激活</text>
+    <rect x="40" y="891" width="1000" height="378" rx="16" fill="#f3f0fc" stroke="#ab9dd7" stroke-width="1.7"/>
+    <text x="64" y="930" class="label purple">节点级单例 · 由 Application 统一启停</text>
+    <text x="1016" y="930" class="right muted">玩家示例</text>
+
+    <g transform="translate(64 959)">
+      <rect width="260" height="97" rx="11" class="box"/>
+      <text x="130" y="36" class="center label">收到网关投递</text>
+      <text x="130" y="71" class="mono center purple">Player / 10001</text>
+    </g>
+    <path d="M325 1008H406" class="send"/>
+    <g transform="translate(410 959)">
+      <rect width="260" height="97" rx="11" fill="#fff" stroke="#8262c7" stroke-width="2"/>
+      <text x="130" y="36" class="center label">查活跃实例表</text>
+      <text x="130" y="71" class="mono center purple">(Kind, ID)</text>
+    </g>
+    <path d="M671 1008H752" class="send"/>
+    <text x="713" y="994" class="center small purple">命中</text>
+    <g transform="translate(756 959)">
+      <rect width="260" height="97" rx="11" fill="#6044a8"/>
+      <text x="130" y="36" class="center label white">进入玩家执行组</text>
+      <text x="130" y="71" class="center white">PlayerActor 串行处理</text>
+    </g>
+
+    <path d="M540 1057V1078Q540 1090 528 1090H206Q194 1090 194 1102V1120" class="send"/>
+    <text x="556" y="1097" class="purple">未命中，同一实例只激活一次</text>
+    <g transform="translate(64 1124)">
+      <rect width="260" height="97" rx="11" class="box"/>
+      <text x="130" y="36" class="center label">按 Kind 取工厂</text>
+      <text x="130" y="71" class="mono center purple">PlayerFactory</text>
+    </g>
+    <path d="M325 1172H406" class="send"/>
+    <g transform="translate(410 1124)">
+      <rect width="260" height="97" rx="11" class="box"/>
+      <text x="130" y="36" class="center label">创建 PlayerActor</text>
+      <text x="130" y="71" class="mono center purple">Init(id, deps)</text>
+    </g>
+    <path d="M671 1172H752" class="send"/>
+    <g transform="translate(756 1124)">
+      <rect width="260" height="97" rx="11" class="box"/>
+      <text x="130" y="36" class="center label">初始化成功</text>
+      <text x="130" y="71" class="center purple">登记实例与执行组</text>
+    </g>
+    <path d="M886 1123V1060" class="send"/>
+    <text x="540" y="1253" class="center muted small">网关按玩家排队。不同玩家复用工厂，执行组彼此独立。同组 Actor 直接调用。</text>
+  </g>
+
+  <!-- 单服务退出时，先结束依赖使用，再回收作用域。 -->
+  <g>
+    <rect x="40" y="1299" width="42" height="30" rx="7" fill="#9b4b0e"/>
+    <text x="61" y="1320" class="num">04</text>
+    <text x="95" y="1322" class="section">单独关闭玩家服务</text>
+    <text x="1040" y="1320" class="muted right">节点共享资源和其他服务继续运行</text>
+    <rect x="40" y="1350" width="1000" height="72" rx="12" fill="#fff5e9" stroke="#e1b583" stroke-width="1.6"/>
+    <text x="162" y="1394" class="label center rust">停止接收新任务</text>
+    <path d="M264 1386H308" class="flow"/>
+    <text x="419" y="1394" class="label center rust">排空并回收实例</text>
+    <path d="M526 1386H570" class="flow"/>
+    <text x="665" y="1394" class="label center rust">卸载工厂</text>
+    <path d="M749 1386H793" class="flow"/>
+    <text x="914" y="1394" class="label center rust">释放 player 作用域</text>
+  </g>
+</svg>

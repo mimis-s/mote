@@ -34,12 +34,13 @@ mote/
 │   └── storage/                     # 通用连接管理，不含游戏集合定义
 ├── internal/
 │   ├── bootstrap/
-│   │   ├── services.go              # 注册服务 Actor 工厂与部署分组
+│   │   ├── services.go              # 按部署配置选择 Service 模块
 │   │   ├── standalone.go            # 本地路由和进程内事件总线
 │   │   └── cluster.go               # 集群路由、RPC、MQ、租约适配器
-│   ├── services/                    # 服务 Actor，管理各类业务子 Actor
+│   ├── services/                    # Service 模块，登记服务依赖与 Actor 工厂
 │   ├── gateway/
 │   │   ├── httpapi/                 # 登录、大厅、回放、健康检查
+│   │   ├── delivery/                # 玩家邮箱、事件寻址、离线认领与消费确认
 │   │   └── ws/                      # 握手、心跳、信封校验、批量分发
 │   ├── actors/
 │   │   ├── session/actor.go         # 连接与身份绑定
@@ -58,6 +59,7 @@ mote/
 │   │   └── rules/finish.go          # 到达终点的示例规则
 │   ├── replay/                      # 编码、切块、读取和完整性校验
 │   ├── events/                      # 待发记录转发与幂等消费者
+│   ├── storage/redis/               # 集群在线会话、条件续期与玩家锁
 │   ├── storage/mongodb/
 │   │   ├── indexes.go               # 唯一索引、查询索引、TTL
 │   │   ├── accounts.go              # 账号与会话
