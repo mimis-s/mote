@@ -9,7 +9,6 @@ import (
 	"os"
 	"reflect"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -17,19 +16,21 @@ import (
 
 // Config 管理一个配置文件。加载后通过指针共享，不可复制。
 type Config struct {
-	path     string
-	mu       sync.Mutex // 只保护订阅变更、轮询状态和快照发布。
-	reloadMu sync.Mutex // 串行执行解析与校验，取消订阅无需等待。
-	current  atomic.Pointer[snapshot]
-	interval time.Duration
-	stop     chan struct{}
+	path      string
+	mu        sync.Mutex // 只保护订阅变更、轮询状态和快照发布。
+	reloadMu  sync.Mutex // 串行执行解析与校验，取消订阅无需等待。
+	current   *snapshot  // 由 reloadMu 保护，业务读取直接使用 Live 内的原子指针。
+	subs      []subscription
+	pending   []func()
+	notifying bool
+	interval  time.Duration
+	stop      chan struct{}
 }
 
 // 发布后不再修改。配置原文用于识别内容未变化的轮询。
 type snapshot struct {
 	data     []byte
 	sections map[string]yaml.Node
-	values   map[subscription]any
 }
 
 // Load 只读取一份 YAML 文档。具体配置段延迟到使用时再做类型检查。
@@ -42,13 +43,11 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := &Config{path: path, interval: time.Second}
-	cfg.current.Store(doc)
-	return cfg, nil
+	return &Config{path: path, current: doc, interval: 5 * time.Second}, nil
 }
 
 func parse(path string, data []byte) (*snapshot, error) {
-	doc := &snapshot{data: data, values: make(map[subscription]any)}
+	doc := &snapshot{data: data}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	err := decoder.Decode(&doc.sections)
 	if errors.Is(err, io.EOF) || (err == nil && len(doc.sections) == 0) {

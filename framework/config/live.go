@@ -1,3 +1,4 @@
+// live.go 管理类型化配置的读取、发布和变更通知。
 package config
 
 import (
@@ -5,85 +6,156 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
+	"reflect"
+	"slices"
+	"sync/atomic"
 	"time"
 )
 
-// Live 持有订阅关系。同名配置可以被不同作用域独立订阅和释放。
+// Live 持有一个配置段的只读快照。由 DI 创建并按作用域释放，使用时只传指针。
 type Live[T any] struct {
-	cfg     *Config
-	section Section[T]
+	cfg       *Config
+	section   Section[T]
+	value     atomic.Pointer[T]
+	listeners []*listener[T]
+}
+
+type listener[T any] struct {
+	fn func(old, next *T)
 }
 
 type subscription interface {
-	decode(*snapshot) (any, error)
+	prepare(*snapshot) (publish func(), err error)
 }
 
-func (l *Live[T]) decode(doc *snapshot) (any, error) {
-	return l.section.decode(l.cfg.path, doc)
-}
+var errNotLoaded = errors.New("config: configuration not loaded")
 
 // Constructor 先校验当前值，再订阅后续更新。
 func (s Section[T]) Constructor(cfg *Config) (*Live[T], error) {
-	if cfg == nil || cfg.current.Load() == nil {
-		return nil, errors.New("config: configuration not loaded")
+	if cfg == nil || cfg.path == "" {
+		return nil, errNotLoaded
 	}
 	cfg.reloadMu.Lock()
 	defer cfg.reloadMu.Unlock()
-	live := &Live[T]{cfg: cfg, section: s}
-	value, err := live.decode(cfg.current.Load())
+	value, err := s.decode(cfg.path, cfg.current)
 	if err != nil {
 		return nil, err
 	}
+	live := &Live[T]{cfg: cfg, section: s}
+	live.value.Store(value)
 	cfg.mu.Lock()
 	defer cfg.mu.Unlock()
-	next := *cfg.current.Load()
-	next.values = maps.Clone(next.values)
-	next.values[live] = value
-	cfg.current.Store(&next)
-	if len(next.values) == 1 {
+	cfg.subs = append(cfg.subs, live)
+	if len(cfg.subs) == 1 {
 		cfg.resetPolling()
 	}
 	return live, nil
 }
 
-// Get 无锁获取当前只读配置，关闭后返回 nil。一次业务操作应复用同一次读取的结果。
+// Get 只做一次原子读取，关闭后返回 nil。一次业务操作应复用同一次读取的结果。
 func (l *Live[T]) Get() *T {
-	value, _ := l.cfg.current.Load().values[l].(*T)
-	return value
+	return l.value.Load()
 }
 
-// Close 取消订阅。由 DI 在作用域释放时自动调用。
+// OnChange 订阅以后的值变化，返回可重复调用的取消函数。
+// 回调按注册顺序接收只读的旧值和新值。取消不会打断已经开始的回调。
+func (l *Live[T]) OnChange(fn func(old, next *T)) func() {
+	c := l.cfg
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if fn == nil || l.Get() == nil {
+		return func() {}
+	}
+	h := &listener[T]{fn: fn}
+	l.listeners = append(l.listeners, h)
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if h.fn != nil {
+			h.fn = nil
+			l.listeners = slices.DeleteFunc(l.listeners, func(item *listener[T]) bool { return item == h })
+		}
+	}
+}
+
+// 先解码和校验，等所有活跃段都通过后，才在持有 mu 时执行返回的发布操作。
+func (l *Live[T]) prepare(doc *snapshot) (func(), error) {
+	old := l.Get()
+	if old == nil {
+		return nil, nil
+	}
+	next, err := l.section.decode(l.cfg.path, doc)
+	if err != nil {
+		if l.Get() == nil {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if reflect.DeepEqual(old, next) {
+		return nil, nil
+	}
+	return func() {
+		if l.Get() == nil {
+			return
+		}
+		l.value.Store(next)
+		for _, h := range l.listeners {
+			l.cfg.pending = append(l.cfg.pending, func() {
+				l.cfg.mu.Lock()
+				fn := h.fn
+				l.cfg.mu.Unlock()
+				if fn != nil {
+					l.call(fn, old, next)
+				}
+			})
+		}
+	}, nil
+}
+
+// 回调发生在配置发布后。单个回调异常不回滚配置，也不影响后续回调。
+func (l *Live[T]) call(fn func(*T, *T), old, next *T) {
+	defer func() {
+		if cause := recover(); cause != nil {
+			slog.Error("配置变更回调异常", "section", string(l.section), "panic", cause)
+		}
+	}()
+	fn(old, next)
+}
+
+// Close 由 DI 在作用域释放时调用，同时取消尚未执行的回调。
 func (l *Live[T]) Close() error {
-	l.cfg.mu.Lock()
-	defer l.cfg.mu.Unlock()
-	current := l.cfg.current.Load()
-	if _, ok := current.values[l]; !ok {
+	c := l.cfg
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if l.value.Swap(nil) == nil {
 		return nil
 	}
-	next := *current
-	next.values = maps.Clone(current.values)
-	delete(next.values, l)
-	l.cfg.current.Store(&next)
-	if len(next.values) == 0 {
-		l.cfg.resetPolling()
+	for _, h := range l.listeners {
+		h.fn = nil
+	}
+	l.listeners = nil
+	c.subs = slices.DeleteFunc(c.subs, func(s subscription) bool { return s == l })
+	if len(c.subs) == 0 {
+		c.resetPolling()
 	}
 	return nil
 }
 
-// SetReloadInterval 调整自动检查间隔，默认一秒。设为零后只允许手动重载。
+// SetReloadInterval 调整自动检查间隔，默认五秒。设为零后只允许手动重载。
 func (c *Config) SetReloadInterval(interval time.Duration) error {
-	if c == nil || c.current.Load() == nil {
-		return errors.New("config: configuration not loaded")
+	if c == nil || c.path == "" {
+		return errNotLoaded
 	}
 	if interval < 0 {
 		return errors.New("config: negative reload interval")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.interval = interval
-	c.resetPolling()
+	if c.interval != interval {
+		c.interval = interval
+		c.resetPolling()
+	}
 	return nil
 }
 
@@ -93,7 +165,7 @@ func (c *Config) resetPolling() {
 		close(c.stop)
 		c.stop = nil
 	}
-	if c.interval > 0 && len(c.current.Load().values) > 0 {
+	if c.interval > 0 && len(c.subs) > 0 {
 		c.stop = make(chan struct{})
 		go c.poll(c.stop, c.interval)
 	}
@@ -119,18 +191,26 @@ func (c *Config) poll(stop chan struct{}, interval time.Duration) {
 	}
 }
 
-// Reload 从原路径重新读取文件。所有活跃订阅都校验通过后，一次性切换快照。
-// 文件内容未变时保留当前对象，加载或校验失败时返回错误并继续使用原快照。
+// Reload 同步读取并校验文件。全部校验通过后逐段原子替换，最后派发变更通知。
+// 已有回调在执行时，新通知会排在其后，Reload 不等待这些回调。
 func (c *Config) Reload() error {
-	if c == nil || c.current.Load() == nil {
-		return errors.New("config: configuration not loaded")
+	if c == nil || c.path == "" {
+		return errNotLoaded
 	}
 	return c.reload(nil)
 }
 
 func (c *Config) reload(stop <-chan struct{}) error {
 	c.reloadMu.Lock()
-	defer c.reloadMu.Unlock()
+	err := c.refresh(stop)
+	c.reloadMu.Unlock()
+	if err == nil {
+		c.notify()
+	}
+	return err
+}
+
+func (c *Config) refresh(stop <-chan struct{}) error {
 	select {
 	case <-stop:
 		return nil
@@ -140,35 +220,56 @@ func (c *Config) reload(stop <-chan struct{}) error {
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	if bytes.Equal(data, c.current.Load().data) {
+	if bytes.Equal(data, c.current.data) {
 		return nil
 	}
 	next, err := parse(c.path, data)
 	if err != nil {
 		return err
 	}
-	// 校验期间只能减少订阅。已关闭的服务既不阻止更新，也不能重新出现在快照中。
-	for sub := range c.current.Load().values {
-		value, err := sub.decode(next)
+	c.mu.Lock()
+	subs := slices.Clone(c.subs)
+	c.mu.Unlock()
+	var changes []func()
+	for _, sub := range subs {
+		publish, err := sub.prepare(next)
 		if err != nil {
-			if _, active := c.current.Load().values[sub]; active {
-				return err
-			}
-			continue
+			return err
 		}
-		next.values[sub] = value
+		if publish != nil {
+			changes = append(changes, publish)
+		}
 	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if stop != nil && c.stop != stop {
 		return nil
 	}
-	active := c.current.Load().values
-	for sub := range next.values {
-		if _, ok := active[sub]; !ok {
-			delete(next.values, sub)
-		}
+	c.current = next
+	for _, publish := range changes {
+		publish()
 	}
-	c.current.Store(next)
 	return nil
+}
+
+// 回调期间不持有任何配置锁。并发或回调内触发的重载由当前派发者按批次继续处理。
+func (c *Config) notify() {
+	c.mu.Lock()
+	if c.notifying || len(c.pending) == 0 {
+		c.mu.Unlock()
+		return
+	}
+	c.notifying = true
+	for len(c.pending) > 0 {
+		batch := c.pending
+		c.pending = nil
+		c.mu.Unlock()
+		for _, call := range batch {
+			call()
+		}
+		c.mu.Lock()
+	}
+	c.notifying = false
+	c.mu.Unlock()
 }

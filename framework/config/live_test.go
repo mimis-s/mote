@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"runtime"
 	"sync"
 	"testing"
@@ -83,10 +84,7 @@ func TestReloadPublishesAllOrNothing(t *testing.T) {
 func TestAutoReloadAndServiceClose(t *testing.T) {
 	type nodeConfig struct{ Zone string }
 	path := writeConfig(t, "node: {zone: east}\nplayer: {timeout: 1s}\nworld: {timeout: 2s}")
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadConfig(t, path, 10*time.Millisecond)
 	node := di.NewNode()
 	if err := node.Add(di.Supply(cfg), di.SingleProvide(config.Section[nodeConfig]("node"))); err != nil {
 		t.Fatal(err)
@@ -120,6 +118,8 @@ func TestAutoReloadAndServiceClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	changed := make(chan time.Duration, 1)
+	world.OnChange(func(_, next *playerConfig) { changed <- next.Timeout })
 	if err := a.StopService(ctx, "player"); err != nil || player.Get() != nil {
 		t.Fatalf("停服应取消玩家配置订阅，得到 %v", err)
 	}
@@ -128,12 +128,13 @@ func TestAutoReloadAndServiceClose(t *testing.T) {
 	if err := os.Rename(replacement, path); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for world.Get().Timeout != 5*time.Second || settings.Get().Zone != "west" {
-		if time.Now().After(deadline) {
-			t.Fatal("等待自动热更新超时")
+	select {
+	case timeout := <-changed:
+		if timeout != 5*time.Second || world.Get().Timeout != timeout || settings.Get().Zone != "west" {
+			t.Fatal("通知前应完成所有配置段的更新")
 		}
-		time.Sleep(5 * time.Millisecond)
+	case <-time.After(3 * time.Second):
+		t.Fatal("等待自动热更新超时")
 	}
 	if err := a.Stop(ctx); err != nil || world.Get() != nil || settings.Get() != nil {
 		t.Fatalf("应用关闭应取消剩余订阅，得到 %v", err)
@@ -296,4 +297,128 @@ func TestCloseDuringValidation(t *testing.T) {
 	if world.Get() != nil || player.Get().Timeout != 2*time.Second {
 		t.Fatal("已关闭的订阅不能恢复或阻塞其他配置段更新")
 	}
+}
+
+func TestNotifyOnlyChangedValuesAfterValidation(t *testing.T) {
+	path := writeConfig(t, "player: {timeout: 1s, zones: [1]}\nworld: {timeout: 2s}")
+	cfg := loadConfig(t, path, 0)
+	player := subscribe(t, cfg, "player")
+	world := subscribe(t, cfg, "world")
+	initial := player.Get()
+	var events []string
+	player.OnChange(func(old, next *playerConfig) {
+		if old != initial || next != player.Get() || world.Get().Timeout != 4*time.Second {
+			t.Error("回调应接收确切的前后版本，并能看到同批发布的其他配置")
+		}
+		events = append(events, "player")
+	})
+	world.OnChange(func(old, next *playerConfig) { events = append(events, "world") })
+
+	updateFile(t, path, "player: {timeout: 3s}\nworld: {timeout: 0s}")
+	if err := cfg.Reload(); !errors.Is(err, errTimeout) || len(events) != 0 || player.Get() != initial {
+		t.Fatalf("校验失败不应发布或通知，得到 %v, %v", err, events)
+	}
+	updateFile(t, path, "player: {zones: [1], timeout: 1000ms}\nworld: {timeout: 3s}")
+	if err := cfg.Reload(); err != nil || player.Get() != initial || !reflect.DeepEqual(events, []string{"world"}) {
+		t.Fatalf("等价配置应保留原指针且不触发通知，得到 %v, %v", err, events)
+	}
+	updateFile(t, path, "player: {timeout: 3s}\nworld: {timeout: 4s}")
+	for range 2 {
+		if err := cfg.Reload(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(events, []string{"world", "player", "world"}) {
+		t.Fatalf("应按配置段登记顺序各通知一次，得到 %v", events)
+	}
+}
+
+func TestNotifyCancelPanicAndNestedReload(t *testing.T) {
+	path := writeConfig(t, "player: {timeout: 1s}")
+	cfg := loadConfig(t, path, 0)
+	live := subscribe(t, cfg, "player")
+	var events []string
+	var cancel func()
+	cancel = live.OnChange(func(_, next *playerConfig) {
+		events = append(events, "first")
+		cancel()
+		cancel()
+		updateFile(t, path, "player: {timeout: 3s}")
+		if err := cfg.Reload(); err != nil {
+			t.Error(err)
+		}
+	})
+	live.OnChange(func(_, _ *playerConfig) { panic("回调异常") })
+	live.OnChange(func(old, next *playerConfig) {
+		events = append(events, old.Timeout.String()+"->"+next.Timeout.String())
+	})
+	updateFile(t, path, "player: {timeout: 2s}")
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(events, []string{"first", "1s->2s", "2s->3s"}) {
+		t.Fatalf("同一个批次应通知完毕再执行下一批，得到 %v", events)
+	}
+}
+
+func TestCloseSkipsPendingCallbacks(t *testing.T) {
+	path := writeConfig(t, "player: {timeout: 1s}")
+	cfg := loadConfig(t, path, 0)
+	live := subscribe(t, cfg, "player")
+	entered, resume := make(chan struct{}), make(chan struct{})
+	live.OnChange(func(_, _ *playerConfig) {
+		close(entered)
+		<-resume
+	})
+	unexpected := make(chan struct{}, 1)
+	live.OnChange(func(_, _ *playerConfig) { unexpected <- struct{}{} })
+	updateFile(t, path, "player: {timeout: 2s}")
+	done := make(chan error, 1)
+	go func() { done <- cfg.Reload() }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(resume)
+		t.Fatal("未收到首个通知")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- live.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("关闭订阅不应等待回调")
+	}
+	close(resume)
+	if err := <-done; err != nil || live.Get() != nil || len(unexpected) != 0 {
+		t.Fatalf("关闭后不应再调用尚未派发的回调，得到 %v", err)
+	}
+}
+
+func BenchmarkLiveGet(b *testing.B) {
+	path := b.TempDir() + "/node.yaml"
+	if err := os.WriteFile(path, []byte("player: {timeout: 1s}"), 0600); err != nil {
+		b.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := cfg.SetReloadInterval(0); err != nil {
+		b.Fatal(err)
+	}
+	live, err := config.Section[playerConfig]("player").Constructor(cfg)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = live.Close() })
+	var current *playerConfig
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		current = live.Get()
+	}
+	runtime.KeepAlive(current)
 }
