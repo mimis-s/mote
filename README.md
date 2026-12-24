@@ -1,6 +1,6 @@
 # Mote
 
-Go MMO 服务端框架。当前已实现 [DI 容器](framework/di/README.md)、[节点构建和应用启停](framework/app/README.md)、[服务注册和选择](framework/app/README.md#注册和选择服务)与 [Config 启动配置](framework/config/README.md)。Actor、MongoDB、网络、集群通信和 Phaser 客户端仍在设计中。
+Go MMO 服务端框架。当前已实现 [DI 容器](framework/di/README.md)、[节点构建和应用启停](framework/app/README.md)、[服务注册和选择](framework/app/README.md#注册和选择服务)、[配置热更新](framework/config/README.md)和[结构化日志](framework/logger/README.md)。Actor、MongoDB、网络、集群通信和 Phaser 客户端仍在设计中。
 
 ## 服务端分层架构
 
@@ -35,6 +35,8 @@ sequenceDiagram
 | 如何注册、注入和获取对象 | [DI 关系图、示例与接口选择](framework/di/README.md) |
 | 如何启动、回滚或单独关闭服务 | [App 组件契约与执行顺序](framework/app/README.md) |
 | 公共配置在哪里注册，如何验证热更新 | [配置继承与覆盖](framework/config/README.md#配置放在哪一层) · [可运行示例](framework/config/README.md#运行示例) |
+| 如何记录启动错误和在线调整日志级别 | [Logger 运行示例](framework/logger/README.md#运行示例) |
+| 如何查看日志积压和分级丢弃 | [Grafana 示意图和 PromQL](framework/logger/README.md#grafana-监控与-promql) |
 | 为什么这样设计 | [服务端设计问答](docs/server/summary.md) |
 
 使用 Go 1.22 或更高版本，在仓库根目录运行 `go test ./...`。并发检查用 `go test -race ./...`。

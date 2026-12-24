@@ -2,7 +2,7 @@
 
 [应用启停实现](../../framework/app/README.md) · [Actor 工厂](actor-factory.md) · [单点与集群](deployment.md) · [比赛回放](replay.md)
 
-**以下为设计草案。** 当前已实现 DI、应用启停、[服务注册与选择](../../framework/app/README.md#注册和选择服务)和[启动参数与配置注入](../../framework/config/README.md)。`mote start` 命令入口、Actor 装配和业务准入仍在规划中。
+**以下为设计草案。** 当前已实现 DI、应用启停、[服务注册与选择](../../framework/app/README.md#注册和选择服务)、[启动参数与配置注入](../../framework/config/README.md)和[启动日志与业务日志](../../framework/logger/README.md)。`mote start` 命令入口、Actor 装配和业务准入仍在规划中。
 
 ## 一个进程，一个节点
 

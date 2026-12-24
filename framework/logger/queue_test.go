@@ -1,0 +1,226 @@
+package logger
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"testing"
+	"time"
+)
+
+func TestRingFIFOAndClose(t *testing.T) {
+	q := newQueue(4)
+	add := func(values ...string) {
+		for _, v := range values {
+			if q.push(fault, bytes.NewBufferString(v)) != accepted {
+				t.Fatalf("入队失败 %s", v)
+			}
+		}
+	}
+	pop := func(limit int, want string) {
+		t.Helper()
+		var got string
+		for _, b := range q.popBatch(nil, func() int { return limit }, 0) {
+			got += b.String()
+		}
+		if got != want {
+			t.Fatalf("期望 %q，得到 %q", want, got)
+		}
+	}
+	add("a", "b", "c", "d")
+	pop(3, "abc")
+	add("e", "f", "g")
+	q.close()
+	q.close()
+	if q.push(info, new(bytes.Buffer)) != closed {
+		t.Fatal("关闭后不应接受日志")
+	}
+	pop(2, "de")
+	pop(10, "fg")
+	pop(1, "")
+	for _, b := range q.ring {
+		if b != nil {
+			t.Fatal("消费后队列仍引用缓冲区")
+		}
+	}
+}
+
+func TestBatchWake(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		level priority
+		want  string
+	}{
+		{"达到目标", info, "abcd"},
+		{"告警", warn, "ab"},
+		{"错误", fault, "ab"},
+		{"关闭", info, "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newQueue(16)
+			defer q.close()
+			q.push(info, bytes.NewBufferString("a"))
+			result := make(chan string, 1)
+			go func() {
+				var got string
+				for _, b := range q.popBatch(nil, func() int { return 8 }, time.Hour) {
+					got += b.String()
+				}
+				result <- got
+			}()
+			// 确认 Worker 已进入合批等待，避免把预先入队误判为唤醒。
+			deadline := time.After(2 * time.Second)
+			for {
+				q.mu.Lock()
+				target := q.wakeAt
+				q.mu.Unlock()
+				if target == 4 {
+					break
+				}
+				select {
+				case <-deadline:
+					t.Fatal("未按队列容量的四分之一设置合批目标")
+				default:
+					time.Sleep(time.Millisecond)
+				}
+			}
+			if tc.want == "a" {
+				q.close()
+			} else {
+				for _, c := range tc.want[1:] {
+					q.push(tc.level, bytes.NewBufferString(string(c)))
+				}
+			}
+			select {
+			case got := <-result:
+				if got != tc.want {
+					t.Fatalf("期望 %q，得到 %q", tc.want, got)
+				}
+			case <-deadline:
+				t.Fatal("未提前结束合批等待")
+			}
+		})
+	}
+}
+
+func TestBatchTimeoutAndUrgentFIFO(t *testing.T) {
+	q := newQueue(64)
+	defer q.close()
+	limit := func() int { return 2 }
+	for range 3 {
+		q.push(info, bytes.NewBufferString("a"))
+		if got := q.popBatch(nil, limit, time.Millisecond); len(got) != 1 {
+			t.Fatalf("超时后应写出不足一批的日志，得到 %d 条", len(got))
+		}
+	}
+	q.push(info, bytes.NewBufferString("b"))
+	q.push(info, bytes.NewBufferString("c"))
+	q.push(warn, bytes.NewBufferString("d"))
+	first := q.popBatch(nil, limit, 0)
+	if len(first) != 2 || first[0].String() != "b" || first[1].String() != "c" || q.urgent != 1 {
+		t.Fatal("告警不应越过之前的记录")
+	}
+	// 告警在上次出队时已经存在，无需等待下一次入队通知。
+	next := make(chan []*bytes.Buffer, 1)
+	go func() { next <- q.popBatch(nil, limit, time.Hour) }()
+	select {
+	case got := <-next:
+		if len(got) != 1 || got[0].String() != "d" || q.urgent != 0 {
+			t.Fatal("告警出队后未清除标记")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("已入队的告警不应等待合批")
+	}
+}
+
+func TestReservedCapacityAndFallback(t *testing.T) {
+	var stderr bytes.Buffer
+	o := &output{queue: newQueue(8192), stderr: &stderr}
+	l := &Logger{out: o}
+	send := func(level priority, count int) {
+		w := levelWriter{o, level}
+		for i := range count {
+			if _, err := fmt.Fprintf(w, "record-%d\n", i); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	send(info, 7168)
+	send(info, 1)
+	send(debug, 1)
+	send(warn, 769)
+	send(fault, 256)
+	send(fault, emergencyPerSecond+1)
+	s := l.Stats()
+	if s.QueueSize != 8192 || s.HighWatermark != 8192 || s.QueueCapacity != 8192 ||
+		s.DroppedInfo != 1 || s.DroppedDebug != 1 || s.DroppedWarn != 1 || s.DroppedError != 1 ||
+		s.Fallback != emergencyPerSecond || bytes.Count(stderr.Bytes(), []byte("\n")) != emergencyPerSecond {
+		t.Fatalf("分级容量或降级计数错误 %+v", s)
+	}
+	o.queue.window = time.Now().Add(-time.Second)
+	send(fault, 1)
+	if l.Stats().Fallback != emergencyPerSecond+1 {
+		t.Fatal("下个时间窗口应允许应急输出")
+	}
+	o.queue.close()
+	for _, b := range o.queue.popBatch(nil, func() int { return 8192 }, 0) {
+		recycle(b)
+	}
+}
+
+type batchSink struct {
+	bytes.Buffer
+	flushes int
+}
+
+func (w *batchSink) Flush() error {
+	w.flushes++
+	return nil
+}
+
+func TestFlushWhileBusyAndOnIdle(t *testing.T) {
+	for _, tc := range []struct {
+		interval time.Duration
+		want     int
+	}{{time.Hour, 1}, {50 * time.Millisecond, 3}} {
+		w := new(batchSink)
+		o := &output{writer: w, queue: newQueue(16), done: make(chan struct{})}
+		o.current.Store(&Config{BatchSize: 2, FlushInterval: tc.interval})
+		for _, s := range []string{"a", "b", "c", "d", "e"} {
+			o.queue.push(info, bytes.NewBufferString(s))
+		}
+		o.queue.close()
+		// 每次读时钟推进 50ms，不依赖操作系统计时精度。
+		var clock time.Time
+		o.run(func() time.Time {
+			clock = clock.Add(50 * time.Millisecond)
+			return clock
+		})
+		if w.String() != "abcde" || o.batches.Load() != 3 || w.flushes != tc.want {
+			t.Fatalf("间隔 %s，输出 %q，写入 %d 批，刷新 %d 次", tc.interval, w.String(), o.batches.Load(), w.flushes)
+		}
+	}
+}
+
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) { return len(p) - 1, nil }
+
+func TestAsyncShortWrite(t *testing.T) {
+	var stderr bytes.Buffer
+	o := &output{writer: shortWriter{}, stderr: &stderr, queue: newQueue(8), done: make(chan struct{})}
+	o.current.Store(&Config{})
+	o.queue.push(info, bytes.NewBufferString("first\n"))
+	o.queue.push(info, bytes.NewBufferString("second\n"))
+	o.queue.close()
+	o.run(time.Now)
+	log := &Logger{out: o, cancel: func() {}}
+	stats := log.Stats()
+	if stats.WriteErrors != 1 || stats.Fallback != 2 || stats.Written != 0 || stderr.String() != "first\nsecond\n" {
+		t.Fatalf("短写后的整批降级错误 %+v，输出 %q", stats, stderr.String())
+	}
+	if err := log.Close(); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("未返回短写错误 %v", err)
+	}
+}
