@@ -2,7 +2,7 @@
 
 [应用启停实现](../../framework/app/README.md) · [Actor 工厂](actor-factory.md) · [单点与集群](deployment.md) · [比赛回放](replay.md)
 
-**以下为设计草案。** 当前已实现 DI 与 App。下面约定未来的启动命令、服务装配、业务准入和停服顺序。
+**以下为设计草案。** 当前已实现 DI、应用启停、[服务注册与选择](../../framework/app/README.md#注册和选择服务)和[启动参数与配置注入](../../framework/config/README.md)。`mote start` 命令入口、Actor 装配和业务准入仍在规划中。
 
 ## 一个进程，一个节点
 
@@ -15,7 +15,7 @@ mote start --mode cluster --services gateway
 mote start --mode cluster --services player,world
 ```
 
-单点启用全部服务。集群使用同一镜像，按 `--services` 选择模块。每个进程只有一个 ActorRuntime，各 Service 通过 `Name` 和 `Register` 声明自己的依赖与 Actor 类型。详见[注册、装配与激活关系图](actor-factory.md)。
+单点默认启用全部服务。集群使用同一镜像，`app.NewBuilderFromArgs` 把 `--services player,world` 映射为 `WithServices("player", "world")`。Builder 根据 `Name` 选择服务，调用 `Register` 登记各自的依赖与配置段。后续每个进程共用一个 ActorRuntime，各服务再登记自己的 Actor 类型。详见[注册、装配与激活关系图](actor-factory.md)。
 
 | 服务分组 | 登记的业务类型示例 |
 | --- | --- |

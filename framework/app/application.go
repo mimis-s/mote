@@ -16,6 +16,7 @@ type phase uint8
 
 const (
 	initial phase = iota
+	built         // Builder 已完成构造，应用持有节点，尚未接管组件。
 	starting
 	running
 	closing
@@ -78,7 +79,7 @@ func (a *Application) Run(ctx context.Context) error {
 	return a.Stop(cleanup)
 }
 
-// Start 构建节点，按依赖顺序启动组件。全部成功后才允许一次性回调。
+// Start 按需构建节点，按依赖顺序启动组件。全部成功后才允许一次性回调。
 func (a *Application) Start(ctx context.Context) error {
 	if a.node == nil || a.StartTimeout <= 0 || a.StopTimeout <= 0 {
 		return fmt.Errorf("app: a node and positive timeouts are required")
@@ -88,16 +89,20 @@ func (a *Application) Start(ctx context.Context) error {
 		a.mu.Unlock()
 		return nil
 	}
-	if a.phase != initial {
+	if a.phase != initial && a.phase != built {
 		a.mu.Unlock()
 		return fmt.Errorf("app: already starting or stopped")
 	}
 	ctx, cancel := context.WithTimeout(ctx, a.StartTimeout)
 	defer cancel()
+	needsBuild := a.phase == initial
 	a.phase, a.busy, a.cancelStart = starting, make(chan struct{}), cancel
 	a.mu.Unlock()
 
-	err := a.node.Build()
+	var err error
+	if needsBuild {
+		err = a.node.Build()
+	}
 	if err == nil {
 		err = a.node.Attach(componentOwner{a}, a.ready)
 	}
@@ -135,6 +140,7 @@ func (a *Application) Start(ctx context.Context) error {
 }
 
 // Stop 取消进行中的启动，或排空并停止所有仍在运行的服务及节点组件。
+// 由 Builder 构建但未启动的应用只释放节点资源，不执行组件钩子。
 func (a *Application) Stop(ctx context.Context) error {
 	return a.stop(ctx, "")
 }
@@ -194,6 +200,10 @@ func (a *Application) beginStop(ctx context.Context, name string) (*di.Container
 	switch a.phase {
 	case initial:
 		return nil, nil, fmt.Errorf("app: not started")
+	case built:
+		if name != "" {
+			return nil, nil, fmt.Errorf("app: not started")
+		}
 	case stopped:
 		return nil, nil, a.stopErr
 	}

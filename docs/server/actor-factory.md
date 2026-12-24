@@ -2,7 +2,7 @@
 
 [启服方案](startup.md) · [设计问答](summary.md)
 
-**设计草案，附独立验证示例。** DI 和 App 已实现。以下服务注册、工厂装配和 ActorRuntime 尚未接入正式服务端。
+**设计草案，附独立验证示例。** DI 和 App 已支持[服务选择与依赖登记](../../framework/app/README.md#注册和选择服务)。Actor 类型注册、工厂装配和 ActorRuntime 仍在规划中。
 
 ## Service、DI Scope 与 ActorFactory
 

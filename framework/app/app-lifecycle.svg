@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1250" viewBox="0 0 1080 1250" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">Mote App 节点构建与组件启停</title>
+  <desc id="desc">main.go 使用 app.NewBuilder 创建构建器，设置模式、选择服务并登记依赖。Build 为选中的服务创建独立作用域，调用 Register 后校验依赖、检测循环、拓扑排序、构造共享对象并发布快照。应用运行时接管组件，依次初始化和启动。全部成功后通知就绪。正常停服时排空并逆序停止，启动失败时跳过排空，逆序停止已初始化组件。两条路径最终均由 DI 释放普通资源。</desc>
+  <defs>
+    <style>
+      text { font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; font-size: 20px; fill: #193550 }
+      .title { font-size: 32px; font-weight: 700; fill: #142e50 }
+      .section { font-size: 24px; font-weight: 700 }
+      .code { font-family: Consolas, "SFMono-Regular", "Liberation Mono", monospace; font-weight: 700; font-size: 24px }
+      .small { font-size: 19px }
+      .note { font-size: 18px; fill: #47627c }
+      .center { text-anchor: middle }
+      .end { text-anchor: end }
+      .white { fill: #fff }
+      .blue { fill: #2159a6 }
+      .green { fill: #086e61 }
+      .rust { fill: #a0431a }
+      .box { fill: #fff; stroke: #c7d9ed; stroke-width: 1.6 }
+      .edge, .arrow, .fail { stroke: #56728e; stroke-width: 2.4; fill: none; stroke-linecap: round; stroke-linejoin: round }
+      .arrow { marker-end: url(#arrow) }
+      .fail { stroke: #c05f30; stroke-dasharray: 6 5; marker-end: url(#fail) }
+      .icon { fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round }
+    </style>
+    <marker id="arrow" viewBox="0 0 12 12" markerWidth="12" markerHeight="12" refX="10" refY="6" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0L12 6 0 12Z" fill="#56728e"/>
+    </marker>
+    <marker id="fail" viewBox="0 0 12 12" markerWidth="12" markerHeight="12" refX="10" refY="6" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0L12 6 0 12Z" fill="#c05f30"/>
+    </marker>
+    <linearGradient id="navy" x2="1" y2=".2">
+      <stop stop-color="#102d52"/>
+      <stop offset="1" stop-color="#1c497e"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1080" height="1250" rx="22" fill="#f5f8fc"/>
+  <g transform="translate(34 24)">
+    <path d="M0 24 24 36 48 24V34L24 46 0 34Z" fill="#133968"/>
+    <path d="M0 12 24 24 48 12V22L24 34 0 22Z" fill="#2772d3"/>
+    <path d="M0 10 24 0 48 10 24 21Z" fill="#34af9a"/>
+  </g>
+  <text x="100" y="59" class="title">App 节点构建与组件启停</text>
+  <text x="1046" y="55" class="code small end" fill="#526a83" letter-spacing="1.2">MOTE / FRAMEWORK</text>
+  <path d="M34 88H1046" stroke="#d3e0ee" stroke-width="1.5"/>
+
+  <!-- 入口与构建声明 -->
+  <rect x="441" y="108" width="198" height="52" rx="26" fill="#fff" stroke="#aebfd3" stroke-width="1.6"/>
+  <g transform="translate(468 122)" class="icon" color="#245db3">
+    <path d="M7 5L0 12 7 19M21 5L28 12 21 19M17 2L11 22"/>
+  </g>
+  <text x="511" y="142" class="code">main.go</text>
+  <rect x="32" y="208" width="1016" height="214" rx="20" fill="#eaf2ff" stroke="#bfd4f0" stroke-width="1.6"/>
+  <path d="M540 161V228" class="arrow"/>
+  <text x="558" y="193" class="code small blue">app.NewBuilder()</text>
+  <rect x="60" y="238" width="46" height="34" rx="8" fill="#225ba9"/>
+  <text x="83" y="262" class="code small white center">01</text>
+  <text x="120" y="264" class="section blue">配置节点</text>
+  <rect x="389" y="231" width="302" height="56" rx="12" fill="#225ba9"/>
+  <text x="540" y="267" class="code center white">app.Builder</text>
+  <path d="M540 287V303" class="edge"/>
+  <path d="M540 303H305Q295 303 295 313V324" class="arrow"/>
+  <path d="M540 303H775Q785 303 785 313V324" class="arrow"/>
+  <circle cx="540" cy="303" r="4" fill="#56728e"/>
+  <g transform="translate(76 327)">
+    <rect width="438" height="72" rx="12" class="box"/>
+    <g class="icon" color="#2262b5" transform="translate(24 20)">
+      <path d="M1 8H10M18 8H31M1 24H19M27 24H31"/>
+      <circle cx="14" cy="8" r="4"/><circle cx="23" cy="24" r="4"/>
+    </g>
+    <text x="77" y="29" class="code small blue">WithMode()</text>
+    <text x="77" y="55" class="code small blue">WithServices()</text>
+    <path d="M250 12V60" stroke="#cadbed"/>
+    <text x="273" y="29">设置运行模式</text>
+    <text x="273" y="55">选择启用服务</text>
+  </g>
+  <g transform="translate(566 327)">
+    <rect width="438" height="72" rx="12" class="box"/>
+    <g class="icon" color="#2262b5" transform="translate(26 21)">
+      <rect x="1" y="1" width="11" height="11" rx="2"/>
+      <rect x="1" y="19" width="11" height="11" rx="2"/>
+      <rect x="19" y="1" width="11" height="11" rx="2"/>
+      <path d="M19 24.5H30M24.5 19V30"/>
+    </g>
+    <text x="77" y="29" class="code small blue">Add()</text>
+    <text x="77" y="55" class="code small blue">AddService()</text>
+    <path d="M250 12V60" stroke="#cadbed"/>
+    <text x="273" y="29">登记节点依赖</text>
+    <text x="273" y="55">登记可用服务</text>
+  </g>
+  <path d="M295 400V427Q295 438 306 438H774Q785 438 785 427V400" class="edge"/>
+  <circle cx="540" cy="438" r="4" fill="#56728e"/>
+  <path d="M540 438V458" class="arrow"/>
+  <rect x="428" y="461" width="224" height="54" rx="12" fill="#225ba9"/>
+  <text x="540" y="496" class="code white center">Build()</text>
+
+  <!-- 构建期间只装配依赖，不执行组件启停 -->
+  <path d="M540 516V540" class="arrow"/>
+  <rect x="32" y="543" width="1016" height="171" rx="20" fill="#e5f6f1" stroke="#a4d5ca" stroke-width="1.6"/>
+  <rect x="60" y="566" width="46" height="34" rx="8" fill="#0c7969"/>
+  <text x="83" y="590" class="code small white center">02</text>
+  <text x="120" y="592" class="section green">DI 容器装配</text>
+  <text x="1018" y="590" class="code small green end">di.Container.Build()</text>
+  <g fill="#fff" stroke="#afd7cf" stroke-width="1.5">
+    <rect x="60" y="621" width="160" height="64" rx="10"/>
+    <rect x="259" y="621" width="160" height="64" rx="10"/>
+    <rect x="458" y="621" width="160" height="64" rx="10"/>
+    <rect x="657" y="621" width="162" height="64" rx="10"/>
+    <rect x="858" y="621" width="162" height="64" rx="10"/>
+  </g>
+  <g class="center">
+    <text x="140" y="660">校验依赖关系</text>
+    <text x="339" y="660">检测循环依赖</text>
+    <text x="538" y="660">拓扑排序</text>
+    <text x="738" y="660">构造共享对象</text>
+    <text x="939" y="660">发布依赖快照</text>
+  </g>
+  <path d="M226 653H251" class="arrow"/>
+  <path d="M425 653H450" class="arrow"/>
+  <path d="M624 653H649" class="arrow"/>
+  <path d="M825 653H850" class="arrow"/>
+
+  <!-- Build 返回尚未启动的应用，由调用方执行 Run -->
+  <path d="M540 715V751" class="arrow"/>
+  <text x="557" y="741" class="note">构建成功</text>
+  <rect x="231" y="754" width="618" height="72" rx="15" fill="url(#navy)"/>
+  <text x="393" y="799" class="code white center">app.Application</text>
+  <path d="M533 790H599M589 780L599 790 589 800" stroke="#83e2d3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <text x="715" y="799" class="code white center">Run(ctx)</text>
+  <path d="M540 827V855" class="arrow"/>
+
+  <!-- 启动阶段按依赖顺序逐个完成组件的 Init 和 Start -->
+  <rect x="32" y="858" width="1016" height="363" rx="20" class="box"/>
+  <rect x="60" y="879" width="46" height="34" rx="8" fill="#234368"/>
+  <text x="83" y="903" class="code small white center">03</text>
+  <text x="120" y="905" class="section">组件生命周期</text>
+  <text x="1018" y="903" class="note end">依赖先启动，后停止</text>
+  <g stroke-width="1.5">
+    <rect x="60" y="935" width="211" height="93" rx="12" fill="#f2f6fc" stroke="#ccdbee"/>
+    <rect x="309" y="935" width="211" height="93" rx="12" fill="#f2f6fc" stroke="#ccdbee"/>
+    <rect x="558" y="935" width="211" height="93" rx="12" fill="#e5f6f1" stroke="#afd7cf"/>
+    <rect x="807" y="935" width="213" height="93" rx="12" fill="#e5f6f1" stroke="#afd7cf"/>
+  </g>
+  <g class="center">
+    <text x="165" y="974" class="code">Attach</text>
+    <text x="165" y="1007" class="note">接管组件</text>
+    <text x="414" y="974" class="code">Init → Start</text>
+    <text x="414" y="1007" class="note">按依赖顺序逐个执行</text>
+    <text x="663" y="974" class="code green">Ready()</text>
+    <text x="663" y="1007" class="note">全部启动后关闭通道</text>
+    <text x="913" y="974" class="code green">Running</text>
+    <text x="913" y="1007" class="note">等待取消或停服</text>
+  </g>
+  <path d="M277 981H301" class="arrow"/>
+  <path d="M526 981H550" class="arrow"/>
+  <path d="M775 981H799" class="arrow"/>
+  <path d="M414 1029V1069" class="fail"/>
+  <path d="M913 1029V1069" class="arrow"/>
+
+  <!-- 仅已完成初始化的组件参与回滚 -->
+  <rect x="60" y="1072" width="419" height="124" rx="12" fill="#fff5ed" stroke="#f0c6aa" stroke-width="1.5"/>
+  <g class="icon" color="#a0431a" transform="translate(85 1086)">
+    <path d="M8 2L1 9 8 16M2 9H16A8 8 0 0 1 16 25H11"/>
+  </g>
+  <text x="121" y="1107" class="rust" font-weight="700">启动失败，跳过排空</text>
+  <text x="85" y="1144" class="code rust">Stop → Close</text>
+  <text x="85" y="1176" class="note">逆序停止已完成 Init 的组件，释放资源</text>
+  <rect x="499" y="1072" width="521" height="124" rx="12" fill="#ecf3ff" stroke="#bdd3f2" stroke-width="1.5"/>
+  <g class="icon" color="#2159a6" transform="translate(523 1087)">
+    <path d="M13 0V12M6 4A12 12 0 1 0 20 4"/>
+  </g>
+  <text x="561" y="1107" class="blue" font-weight="700">正常停服</text>
+  <text x="523" y="1144" class="code blue" style="font-size:22px">Quiesce → Drain → Stop → Close</text>
+  <text x="523" y="1176" class="note">等待在途操作，逆序排空、停止，最后由 DI 释放资源</text>
+</svg>

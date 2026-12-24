@@ -2,7 +2,7 @@
 
 [服务端架构](architecture.md) · [运行模式](deployment.md) · [共享协议](../protocol.md)
 
-已实现的包见 [App](../../framework/app/README.md) 和 [DI](../../framework/di/README.md)。下图只列出包的职责和后续规划，包内文件以各自 README 为准。仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，游戏业务放在 `internal/`。单点和集群共用[同一启动入口](startup.md)。
+已实现的包见 [App](../../framework/app/README.md)、[DI](../../framework/di/README.md) 和 [Config](../../framework/config/README.md)。下图只列出包的职责和后续规划，包内文件以各自 README 为准。仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，游戏业务放在 `internal/`。单点和集群共用[同一启动入口](startup.md)。
 
 ```text
 mote/
@@ -13,9 +13,9 @@ mote/
 │   ├── mote/main.go                 # 读取模式、进程角色、信号与停服
 │   └── bot/main.go                  # 跨网关、地图与比赛压测
 ├── framework/                       # 通用框架，不导入本项目 internal 包
-│   ├── app/                         # 已实现，应用启停与组件钩子
+│   ├── app/                         # 已实现，启动参数、服务选择、应用启停与组件钩子
 │   ├── di/                          # 已实现，对象注册、构建、注入与释放
-│   ├── config/                      # 启动参数、配置加载与校验
+│   ├── config/                      # 已实现，YAML 加载、按段注入与校验
 │   ├── logger/                      # 启动日志与正式日志
 │   ├── actor/                       # 运行时，不引用游戏业务包
 │   │   ├── actor.go                 # Actor、Ref、Context、生命周期

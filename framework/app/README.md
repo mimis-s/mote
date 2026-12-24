@@ -1,12 +1,91 @@
-# App 组件启停
+# App 节点构建与组件启停
 
-[节点运行全图](../../README.md) · [DI 使用指南](../di/README.md) · [游戏节点启停草案](../../docs/server/startup.md)
+[节点运行全图](../../README.md) · [DI 使用指南](../di/README.md) · [Config 启动配置](../config/README.md) · [游戏节点启停草案](../../docs/server/startup.md)
 
-`Application` 管理一个节点。它让依赖先启动、后停止。例如玩家服务依赖数据库，玩家服务会在数据库可用后启动，在数据库关闭前停止。
+`app.Builder` 负责构建节点，`Application` 负责启停。应用让依赖先启动、后停止。例如玩家服务依赖数据库，玩家服务会在数据库可用后启动，在数据库关闭前停止。
+
+## App 架构图
+
+[![从 main.go 配置 Builder、构建 DI 容器，到 Application 启动、就绪、停服或回滚的流程](app-lifecycle.svg)](app-lifecycle.svg)
+
+[查看 SVG 原图](app-lifecycle.svg) · [构建示例](#用-builder-构建节点) · [服务选择](#注册和选择服务) · [配置继承](../config/README.md#配置放在哪一层) · [失败处理](#失败时谁负责清理)
+
+## 用 Builder 构建节点
+
+```go
+func run(ctx context.Context) error {
+    a, err := app.NewBuilder().
+        WithMode(app.Standalone).
+        Add(di.Single[*Server]()).
+        Build()
+    if err != nil {
+        return err
+    }
+    return a.Run(ctx)
+}
+```
+
+示例中的 `Server` 是业务自定义的组件。构造方法可直接接收 `app.Mode`。默认模式为 `app.Standalone`，也可指定 `app.Cluster` 并选择服务。集群通信尚未接入。
+
+- `Add` 可分批追加节点依赖，沿用 [DI 注册规则](../di/README.md#注册时怎么选)。模式由 Builder 自动提供，重复登记会报错。
+- `Build` 校验依赖、构造共享对象，成功后返回尚未启动的应用。决定放弃启动时调用 `a.Stop(ctx)` 释放资源，此时不会执行组件钩子。
+- 同一 Builder 可多次构建，每次使用新容器。`NewBuilderFromArgs` 加载的配置也按节点隔离。通过 `di.Supply` 传入的外部实例仍由调用方共享和管理。
+
+## 注册和选择服务
+
+`Service` 把一组依赖归到同一个名字下，方便按节点部署、按服务停服。它只参与构建，实际启停由作用域内的组件负责。
+
+```go
+type PlayerService struct{}
+
+func (PlayerService) Name() string { return "player" }
+
+func (PlayerService) Register(scope *di.Container) error {
+    return scope.Add(di.Scoped[*PlayerStore]())
+}
+
+func buildPlayerNode() (*app.Application, error) {
+    return app.NewBuilder().
+        WithMode(app.Cluster).
+        Add(di.Single[*MongoPool]()).
+        AddService(PlayerService{}, WorldService{}).
+        WithServices("player").
+        Build()
+}
+```
+
+示例中的 `MongoPool`、`PlayerStore` 和 `WorldService` 由业务实现。`PlayerStore.Constructor` 可以直接接收节点共享的 `*MongoPool`。`world` 未选中，应用不会调用它的 `Register`，也不会为它创建作用域。
+
+- `AddService` 可分批登记可用服务。名称必须唯一、非空，不能包含逗号或首尾空白。
+- `WithServices` 每次替换启用清单。单点省略时启用全部，集群必须指定。显式空清单、重复选择或未知名称都会在调用任何 `Register` 前报错。
+- `Build` 按 `AddService` 顺序为选中的服务创建独立作用域并调用 `Register`，清单顺序不影响启动顺序。服务可覆盖节点的同类型依赖，其他服务仍使用节点默认值。
+- `Register` 只声明依赖。登记失败时，`Build` 返回服务名和原始错误，此时尚未执行构造方法。`Name` 或 `Register` 发生 panic 也会返回构建错误，分别用登记序号或服务名定位。
+
+### 从部署参数启动
+
+入口先调用 `NewBuilderFromArgs`，再登记公共配置和可选服务。下面的入口接收 `--config local.yaml --mode cluster --services player` 时只启用玩家服务。
+
+```go
+func runNode(ctx context.Context, args []string) error {
+    b, err := app.NewBuilderFromArgs(args)
+    if err != nil {
+        return err
+    }
+    a, err := b.Add(di.SingleProvide(config.Section[NodeConfig]("node"))).
+        AddService(PlayerService{}, WorldService{}).Build()
+    if err != nil {
+        return err
+    }
+    return a.Run(ctx)
+}
+```
+
+这里的 `NodeConfig` 只登记一次。服务内组件可直接接收 `*config.Live[NodeConfig]`，通过 `Get()` 获取当前值。只有玩家服务需要的配置放在 `PlayerService.Register` 内。参见[配置作用域与热更新示例](../config/README.md#配置放在哪一层)。
 
 ## 启动方式
 
-- **进程托管**　`a := app.New(node)` 后调用 `a.Run(ctx)`。它会构建节点、启动组件并阻塞等待。取消运行上下文或从外部停止应用后返回。`Run` 只能调用一次。
+- **进程托管**　调用 `a.Run(ctx)` 启动组件并阻塞等待。取消运行上下文或从外部停止应用后返回。`Run` 只能调用一次。
+- **已有容器**　仍可通过 `app.New(node)` 接入。此时由 `Start` 或 `Run` 触发 DI 构建，启动前容器归调用方管理。
 - **手动控制**　`a.Start(ctx)` 成功后可以工作。`a.StopService(ctx, "player")` 只停玩家服务，`a.Stop(ctx)` 停止剩余服务和节点。应用接管后统一通过应用关闭。
 
 `a.Ready()` 返回的通道在全部启动成功后关闭。启动失败时通道保持打开，异步启动的调用方也要监听 `Run` 的返回错误。已停止的应用不能重启。
@@ -48,5 +127,8 @@ type Drainer interface {
 
 | 文件 | 负责什么 | 测试 |
 | --- | --- | --- |
+| [builder.go](builder.go) | 运行模式、节点依赖登记与构建 | [构建与资源回收](builder_test.go) |
+| [config.go](config.go) | 启动参数、环境变量与配置快照登记 | [按服务注入配置](config_test.go) |
+| [service.go](service.go) | 服务登记、按名称选择与作用域创建 | [服务隔离与回滚](service_test.go) |
 | [application.go](application.go) | 运行、就绪、启停互斥和服务隔离 | [应用流程](application_test.go) |
 | [component.go](component.go) | 接管组件、执行钩子、排空和回滚 | [组件顺序与一次性回调](component_test.go) |
