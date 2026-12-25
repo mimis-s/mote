@@ -22,13 +22,15 @@ type Drainer interface {
 }
 
 type step struct {
-	name      string
-	component Component
-	scope     *di.Container
+	name      string        // 组件在容器中的名称，用于定位启停错误。
+	component Component     // 执行本步生命周期钩子的组件实例。
+	scope     *di.Container // 用于筛选单独停服的组件，一次性组件不设置此字段。
 }
 
 // 只接管实现组件接口的实例。普通资源继续由容器关闭。
-type componentOwner struct{ app *Application }
+type componentOwner struct {
+	app *Application // 接管组件启停并提供清理时限的应用。
+}
 
 func (o componentOwner) Take(scope *di.Container, name string, value any) bool {
 	component, ok := value.(Component)

@@ -21,8 +21,8 @@ func writeConfig(t *testing.T, data string) string {
 }
 
 type playerConfig struct {
-	Timeout time.Duration `yaml:"timeout"`
-	Zones   []int         `yaml:"zones"`
+	Timeout time.Duration `yaml:"timeout"` // 用于验证时长解码和配置校验的超时时间。
+	Zones   []int         `yaml:"zones"`   // 用于检查列表解码及更新的区服编号。
 }
 
 var errTimeout = errors.New("超时必须大于零")

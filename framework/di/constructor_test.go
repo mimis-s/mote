@@ -12,13 +12,15 @@ import (
 	"github.com/mimis-s/mote/framework/di"
 )
 
-type cache struct{ cfg *config }
+type cache struct {
+	cfg *config // 缓存构造时注入的配置。
+}
 
 func (c *cache) Constructor(cfg *config) { c.cfg = cfg }
 
 type localStore struct {
-	cache  *cache
-	reader io.Reader
+	cache  *cache    // 首个形参接收的缓存实例。
+	reader io.Reader // 第二个形参接收的读取接口。
 }
 
 func (s *localStore) Constructor(c *cache, r io.Reader) error {
@@ -26,9 +28,15 @@ func (s *localStore) Constructor(c *cache, r io.Reader) error {
 	return nil
 }
 
-type query struct{ store *localStore }
+type query struct {
+	store *localStore // 通过依赖结构体注入的存储实例。
+}
 
-func (q *query) Constructor(d struct{ Store *localStore }) { q.store = d.Store }
+func (q *query) Constructor(d struct {
+	Store *localStore // 匿名依赖结构体中需要按类型注入的存储实例。
+}) {
+	q.store = d.Store
+}
 
 func TestDirectRegistration(t *testing.T) {
 	ctx := context.Background()
@@ -95,9 +103,9 @@ func (valueCtor) Constructor() {}
 
 func TestDirectSignatureChecks(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		p    di.Provider
-		want string
+		name string      // 无效构造器场景的名称。
+		p    di.Provider // 用于触发构造器校验的注册声明。
+		want string      // 校验错误中应包含的提示。
 	}{
 		{"接口", di.Single[io.Reader](), "pointer to a struct"},
 		{"值接收者", di.Single[*valueCtor](), "pointer receiver"},
@@ -115,10 +123,10 @@ func TestDirectSignatureChecks(t *testing.T) {
 }
 
 type external struct {
-	id     int
-	cfg    *config
-	reader io.Reader
-	closed bool
+	id     int       // 调用方设置的对象编号，注入后应保持不变。
+	cfg    *config   // 从目标作用域注入的配置。
+	reader io.Reader // 通过接口注入的读取器。
+	closed bool      // 记录容器是否误关了外部对象。
 }
 
 func (v *external) Constructor(cfg *config, reader io.Reader) error {
@@ -127,7 +135,9 @@ func (v *external) Constructor(cfg *config, reader io.Reader) error {
 }
 func (v *external) Close() error { v.closed = true; return nil }
 
-type grouped struct{ cfg *config }
+type grouped struct {
+	cfg *config // 通过依赖结构体接收的作用域配置。
+}
 
 func (g *grouped) Constructor(deps storeDeps) { g.cfg = deps.Config }
 
@@ -178,7 +188,9 @@ func TestInjectExternalOwnershipAndScopes(t *testing.T) {
 	}
 }
 
-type failsInjection struct{ err error }
+type failsInjection struct {
+	err error // 构造时返回的错误，留空时模拟异常。
+}
 
 func (v *failsInjection) Constructor() error {
 	if v.err == nil {
@@ -200,8 +212,8 @@ func TestInjectErrors(t *testing.T) {
 	defer node.Close()
 	target := &external{}
 	for _, tc := range []struct {
-		target any
-		want   string
+		target any    // 用于验证注入失败行为的目标对象。
+		want   string // 注入错误中应包含的提示。
 	}{
 		{nil, "non-nil"}, {(*external)(nil), "non-nil"}, {external{}, "pointer"},
 		{&config{}, "no Constructor"}, {&valueCtor{}, "pointer receiver"},
@@ -221,11 +233,16 @@ func TestInjectErrors(t *testing.T) {
 	}
 }
 
-type wide struct{ first, last *config }
+type wide struct {
+	first *config // 超过常用形参数量时收到的首个配置参数。
+	last  *config // 用于检查参数顺序的最后一个配置参数。
+}
 
 func (w *wide) Constructor(first, _, _, _, _, _, _, _, last *config) { w.first, w.last = first, last }
 
-type decorated struct{ base *decorated }
+type decorated struct {
+	base *decorated // 由 Parent 参数提供的节点原始实例。
+}
 
 func (v *decorated) Constructor(parent di.Parent[*decorated]) { v.base = parent.Value }
 

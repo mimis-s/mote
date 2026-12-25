@@ -82,7 +82,9 @@ func TestReloadPublishesAllOrNothing(t *testing.T) {
 }
 
 func TestAutoReloadAndServiceClose(t *testing.T) {
-	type nodeConfig struct{ Zone string }
+	type nodeConfig struct {
+		Zone string // 用于验证节点共享配置更新的区服标识。
+	}
 	path := writeConfig(t, "node: {zone: east}\nplayer: {timeout: 1s}\nworld: {timeout: 2s}")
 	cfg := loadConfig(t, path, 10*time.Millisecond)
 	node := di.NewNode()
@@ -245,7 +247,9 @@ func TestIndependentSubscriptions(t *testing.T) {
 }
 
 // 只在重载时暂停校验，让测试在校验结束前关闭对应服务。
-type slowConfig struct{ Block bool }
+type slowConfig struct {
+	Block bool // 为真时暂停校验，等待测试关闭订阅。
+}
 
 var validating = make(chan chan struct{})
 

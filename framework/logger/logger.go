@@ -15,14 +15,21 @@ import (
 	"github.com/mimis-s/mote/framework/config"
 )
 
-// Config 对应 YAML 中的日志配置段。默认级别为 INFO，输出格式跟随节点模式。
+// Config 对应 YAML 中的日志配置段。除 Async 和 QueueSize 外，其他字段均支持热更新。
 type Config struct {
-	Level           slog.Level    `yaml:"level"`
-	Format          string        `yaml:"format"`
-	Async           *bool         `yaml:"async"`
-	QueueSize       int           `yaml:"queue_size"`
-	BatchSize       int           `yaml:"batch_size"`
-	FlushInterval   time.Duration `yaml:"flush_interval"`
+	// Level 指定最低输出级别，可选 debug、info、warn、error，默认 info。
+	Level slog.Level `yaml:"level"`
+	// Format 指定输出格式，留空时单点使用 text，集群使用 json。
+	Format string `yaml:"format"`
+	// Async 控制是否异步写入。nil 表示单点同步、集群异步，修改后需重启。
+	Async *bool `yaml:"async"`
+	// QueueSize 指定异步队列最多容纳的日志条数，0 表示 8192 条，修改后需重启。
+	QueueSize int `yaml:"queue_size"`
+	// BatchSize 指定异步写入时每批最多处理的日志条数，0 表示 256 条。
+	BatchSize int `yaml:"batch_size"`
+	// FlushInterval 指定异步队列持续积压时的缓冲区刷新间隔，0 表示 50ms。队列空闲时立即刷新。
+	FlushInterval time.Duration `yaml:"flush_interval"`
+	// ShutdownTimeout 指定 Close 等待写入和刷新完成的最长时间，0 表示 5s。超时后后台仍可能继续写入。
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
 }
 
@@ -51,9 +58,9 @@ func Bootstrap() *slog.Logger {
 
 // Logger 嵌入标准日志接口。由 DI 按依赖顺序构造，在使用它的组件释放后关闭。
 type Logger struct {
-	*slog.Logger
-	out    *output
-	cancel func()
+	*slog.Logger         // 提供标准日志方法和 With、WithGroup 等派生接口。
+	out          *output // 当前实例及其派生日志共享的输出和统计状态。
+	cancel       func()  // 关闭时取消日志配置的变更订阅。
 }
 
 // Constructor 供 di.Single[*logger.Logger]() 使用，默认写入标准输出。
@@ -64,6 +71,7 @@ func (l *Logger) Constructor(mode app.Mode, cfg *config.Live[Config]) error {
 // Factory 用于指定外部输出，例如 di.SingleProvide(logger.Factory{Writer: w})。
 // Writer 由调用方持有，日志关闭时只刷新缓冲区。
 type Factory struct {
+	// Writer 指定日志写入目标，由调用方负责关闭。
 	Writer io.Writer
 }
 

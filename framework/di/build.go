@@ -52,8 +52,8 @@ func (c *Container) Build() error {
 
 // 每层只为本地声明排序。节点不能依赖服务，因此父级计划总能先独立完成。
 type buildPlan struct {
-	providers map[reflect.Type]binding
-	order     []reflect.Type
+	providers map[reflect.Type]binding // 当前作用域按注册类型索引的已解析声明。
+	order     []reflect.Type           // 本地构建顺序，依赖项排在使用方之前。
 }
 
 func (c *Container) plan(parent map[reflect.Type]binding) (buildPlan, error) {

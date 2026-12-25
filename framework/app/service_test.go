@@ -11,8 +11,8 @@ import (
 )
 
 type testService struct {
-	name     string
-	register func(*di.Container) error
+	name     string                    // 服务声明使用的名称。
+	register func(*di.Container) error // 模拟服务在自身作用域中登记依赖的逻辑。
 }
 
 func (s testService) Name() string { return s.name }
@@ -24,7 +24,9 @@ func (s testService) Register(scope *di.Container) error {
 	return s.register(scope)
 }
 
-type serviceProbe struct{ *probe }
+type serviceProbe struct {
+	*probe // 记录服务组件的启停事件。
+}
 
 func (p *serviceProbe) Constructor(name string, events *[]string) {
 	p.probe = &probe{name: name, events: events}
@@ -145,7 +147,9 @@ func TestServiceRegistrationFailure(t *testing.T) {
 	}
 }
 
-type brokenName struct{ testService }
+type brokenName struct {
+	testService // 复用服务注册逻辑，仅覆盖获取名称时的行为。
+}
 
 func (brokenName) Name() string { panic("读取名称失败") }
 

@@ -102,7 +102,7 @@ func (configOverride) Constructor(base di.Parent[*config], suffix serviceSuffix)
 }
 
 type configOverrideDeps struct {
-	Base di.Parent[*config]
+	Base di.Parent[*config] // 服务覆盖配置前从节点取得的原始配置。
 }
 
 type fieldOverride struct{}
@@ -130,9 +130,9 @@ func TestServiceLocalDependencies(t *testing.T) {
 
 func TestInvalidServicePlanRunsNoConstructors(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		providers []di.Provider
-		want      string
+		name      string        // 无效服务依赖场景的名称。
+		providers []di.Provider // 注册到服务作用域的待校验声明。
+		want      string        // 构建错误中应包含的提示。
 	}{
 		{"同层重复注册", []di.Provider{di.Provide(limitedReaderConstructor{}), di.Supply[io.Reader](strings.NewReader(""))}, "duplicate provider"},
 		{"缺少父级实例", []di.Provider{di.Provide(fieldOverride{})}, "no parent provider"},
@@ -185,7 +185,9 @@ func TestServiceFailureDoesNotPublishAnyScope(t *testing.T) {
 	}
 }
 
-type registrationProbe struct{ node *di.Container }
+type registrationProbe struct {
+	node *di.Container // 用于尝试在构建期间重复构建和追加声明的根容器。
+}
 
 func (p registrationProbe) Constructor() (bool, error) {
 	return p.node.Build() != nil && p.node.Service("player").Add(di.Supply(1)) != nil, nil
@@ -214,10 +216,10 @@ func TestServiceRegistrationWindow(t *testing.T) {
 
 func TestManagedValidationBeforeConstruction(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		service  bool
-		provider di.Provider
-		want     string
+		name     string      // 生命周期与作用域不匹配的场景名称。
+		service  bool        // 为真时注册到服务，否则注册到节点。
+		provider di.Provider // 待验证生命周期约束的依赖声明。
+		want     string      // 构建错误中应包含的注册方法名。
 	}{
 		{"节点注册服务组件", false, di.ScopeProvide(supplyProbe(nil)), "ScopeProvide"},
 		{"服务注册节点组件", true, di.SingleProvide(supplyProbe(nil)), "SingleProvide"},
@@ -239,8 +241,8 @@ func TestManagedValidationBeforeConstruction(t *testing.T) {
 
 func TestTransientCannotEscapeThroughInjection(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		provider di.Provider
+		name     string      // 一次性依赖被引用的方式。
+		provider di.Provider // 尝试直接或间接引用一次性对象的声明。
 	}{
 		{"直接依赖", di.Provide(neverCalled[*probe, int]{})},
 		{"接口绑定", di.Bind[named, *probe]()},

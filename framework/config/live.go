@@ -15,14 +15,14 @@ import (
 
 // Live 持有一个配置段的只读快照。由 DI 创建并按作用域释放，使用时只传指针。
 type Live[T any] struct {
-	cfg       *Config
-	section   Section[T]
-	value     atomic.Pointer[T]
-	listeners []*listener[T]
+	cfg       *Config           // 负责重载文件和分发通知的配置对象。
+	section   Section[T]        // 本次订阅的配置段名称。
+	value     atomic.Pointer[T] // 最新通过校验的只读配置，关闭订阅后为 nil。
+	listeners []*listener[T]    // 按注册顺序保存的变更监听器。
 }
 
 type listener[T any] struct {
-	fn func(old, next *T)
+	fn func(old, next *T) // 接收变更前后的配置，取消监听时置空。
 }
 
 type subscription interface {

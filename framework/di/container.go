@@ -11,13 +11,13 @@ import (
 // Container 管理节点或服务的依赖声明和共享实例。
 // 注册和构建应在同一个协程中完成，Build 成功后可并发获取实例。
 type Container struct {
-	name      string
-	parent    *Container
-	services  []*Container
-	building  bool
-	providers []Provider
-	current   atomic.Pointer[snapshot]
-	scopeState
+	name       string                   // 作用域名称，根容器固定为 node，服务使用注册名。
+	parent     *Container               // 指向服务所属的节点容器，根容器的此字段为 nil。
+	services   []*Container             // 节点按创建顺序持有的服务容器。
+	building   bool                     // 节点正在构建时禁止重复构建和追加声明。
+	providers  []Provider               // 当前作用域待校验的依赖声明，构建成功后清空。
+	current    atomic.Pointer[snapshot] // 无锁读取的依赖快照，未构建时为 nil，关闭后指向 closedSnapshot。
+	scopeState                          // 当前作用域的对象所有权、使用计数和关闭状态。
 }
 
 // NewNode 创建一个空的节点依赖容器。
@@ -65,12 +65,12 @@ type Constructor[D, T any] interface {
 
 // Provider 描述已有实例、构造器或接口绑定。
 type Provider struct {
-	value    reflect.Value
-	ctor     reflect.Value
-	impl     reflect.Type
-	iface    reflect.Type
-	target   reflect.Type
-	lifetime lifetime
+	value    reflect.Value // Supply 提供的外部实例，保留注册时指定的类型。
+	ctor     reflect.Value // 提供 Constructor 方法的工厂对象。
+	impl     reflect.Type  // 直接注册时由容器分配的结构体指针类型。
+	iface    reflect.Type  // Bind 对外提供的接口类型。
+	target   reflect.Type  // 接口别名指向的已注册类型。
+	lifetime lifetime      // 决定注册位置、实例复用范围和生命周期接管方式。
 }
 
 // Supply 按类型参数 T 注册已有实例。指定接口类型时，以该接口作为注册键。
@@ -90,7 +90,10 @@ func Bind[I, T any]() Provider {
 }
 
 // Parent 供返回 T 的服务构造器读取节点的同类型实例。
-type Parent[T any] struct{ Value T }
+type Parent[T any] struct {
+	// Value 保存节点提供的原始实例，供服务构造同类型的本地实例时使用。
+	Value T
+}
 
 func (Parent[T]) diParent() {}
 
@@ -136,14 +139,14 @@ func TransientProvide(ctor any) Provider {
 // entries 在发布后保持只读。服务引用构建时的节点快照，保留本地覆盖规则。
 // 关闭只替换指针，已经取得快照的读者仍能安全完成查找。
 type snapshot struct {
-	parent     *snapshot
-	entries    map[reflect.Type]entry
-	injections sync.Map // 按目标类型缓存已绑定依赖的注入计划
+	parent     *snapshot              // 本地未命中时查询的节点快照。
+	entries    map[reflect.Type]entry // 按注册类型索引的本地实例和一次性构造计划。
+	injections sync.Map               // 按外部对象类型缓存已绑定依赖的 Inject 计划。
 }
 
 type entry struct {
-	value     any
-	transient *constructor
+	value     any          // Resolve 可直接返回的共享实例。
+	transient *constructor // 每次 Use 创建新实例时复用的构造计划。
 }
 
 // nil 表示尚未构建。关闭后保留独立标识，防止再次构建。

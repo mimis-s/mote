@@ -19,10 +19,10 @@ const (
 // Builder 收集节点依赖和服务声明。每次 Build 都创建独立的节点和服务容器。
 // 请在同一个协程内配置和构建。
 type Builder struct {
-	mode      Mode
-	providers []di.Provider
-	services  []Service
-	selected  []string
+	mode      Mode          // 构建时注入节点的运行模式，默认单点。
+	providers []di.Provider // 待登记到节点根容器的依赖声明。
+	services  []Service     // 按追加顺序保存的全部可用服务。
+	selected  []string      // 当前节点启用的服务名，nil 表示未指定清单。
 }
 
 // NewBuilder 创建默认使用单点模式的应用构建器。

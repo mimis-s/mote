@@ -13,7 +13,9 @@ import (
 	"github.com/mimis-s/mote/framework/di"
 )
 
-type probe struct{ log *closeLog }
+type probe struct {
+	log *closeLog // 用于验证容器是否调用 Close 的共享记录。
+}
 
 func (p *probe) Constructor(log *closeLog)   { p.log = log }
 func (p *probe) Name() string                { return "probe" }
@@ -42,8 +44,12 @@ func checkEvents(t *testing.T, got []string, want ...string) {
 
 type named interface{ Name() string }
 
-type closeLog struct{ events []string }
-type connection struct{ log *closeLog }
+type closeLog struct {
+	events []string // 资源实际关闭的顺序。
+}
+type connection struct {
+	log *closeLog // 记录连接及其下游资源关闭事件的共享对象。
+}
 
 func (c *connection) Constructor(log *closeLog) { c.log = log }
 func (c *connection) Close() error {
@@ -51,7 +57,9 @@ func (c *connection) Close() error {
 	return nil
 }
 
-type session struct{ conn *connection }
+type session struct {
+	conn *connection // 会话依赖的连接，应在会话之后关闭。
+}
 
 func (s *session) Constructor(c *connection) { s.conn = c }
 func (s *session) Close() error {
@@ -59,7 +67,9 @@ func (s *session) Close() error {
 	return nil
 }
 
-type cursor struct{ session *session }
+type cursor struct {
+	session *session // 游标依赖的会话，应在游标之后关闭。
+}
 
 func (c *cursor) Constructor(s *session) { c.session = s }
 func (c *cursor) Close() error {
@@ -156,7 +166,10 @@ func TestStandaloneObjectLifetime(t *testing.T) {
 	}
 }
 
-type blockingInjection struct{ entered, leave chan struct{} }
+type blockingInjection struct {
+	entered chan struct{} // 关闭时通知测试已进入构造方法。
+	leave   chan struct{} // 收到信号后允许构造方法结束。
+}
 
 func (b *blockingInjection) Constructor(*connection) { close(b.entered); <-b.leave }
 

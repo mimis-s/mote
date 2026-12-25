@@ -10,14 +10,22 @@ import (
 	"github.com/mimis-s/mote/framework/di"
 )
 
-type config struct{ name string }
-type store struct{ cfg *config }
-type player struct{ store *store }
+type config struct {
+	name string // 用于区分配置实例的名称。
+}
+type store struct {
+	cfg *config // 存储层使用的共享配置。
+}
+type player struct {
+	store *store // 玩家对象依赖的存储实例。
+}
 
-type storeDeps struct{ Config *config }
+type storeDeps struct {
+	Config *config // 由容器按字段注入的配置。
+}
 type storeConstructor struct {
-	calls int
-	err   error
+	calls int   // 构造方法的执行次数，用于验证实例复用。
+	err   error // 模拟存储构造失败时返回的错误。
 }
 
 func (c *storeConstructor) Constructor(d storeDeps) (*store, error) {
@@ -98,14 +106,20 @@ func (neverCalled[D, T]) Constructor(D) (T, error) {
 }
 
 func TestInvalidGraphRunsNoConstructors(t *testing.T) {
-	type needsString struct{ Text string }
-	type needsBool struct{ Flag bool }
-	type hidden struct{ value int }
+	type needsString struct {
+		Text string // 构造器需要的字符串依赖。
+	}
+	type needsBool struct {
+		Flag bool // 用于触发缺失依赖错误的布尔字段。
+	}
+	type hidden struct {
+		value int // 验证容器拒绝注入未导出字段。
+	}
 	var nilCtor di.Constructor[storeDeps, *store]
 	for _, tc := range []struct {
-		name     string
-		provider di.Provider
-		want     string
+		name     string      // 无效依赖图场景的名称。
+		provider di.Provider // 用于构造无效依赖图的注册声明。
+		want     string      // 构建错误中应包含的提示。
 	}{
 		{"missing", di.Provide(neverCalled[needsBool, string]{}), "needsBool.Flag: no provider for bool"},
 		{"cycle", di.Provide(neverCalled[needsString, string]{}), "dependency cycle"},
@@ -173,7 +187,9 @@ func TestSinglePointerArgument(t *testing.T) {
 	}
 }
 
-type reportConstructor struct{ err error }
+type reportConstructor struct {
+	err error // 多参数构造器返回的预设错误。
+}
 
 func (c reportConstructor) Constructor(cfg *config, r io.Reader, d storeDeps, same *config) (string, error) {
 	if cfg != same || cfg != d.Config || r == nil {
@@ -222,7 +238,9 @@ func TestFailedBuildDoesNotPublishInstances(t *testing.T) {
 	}
 }
 
-type readerConstructor struct{ reader io.Reader }
+type readerConstructor struct {
+	reader io.Reader // 工厂以接口类型返回的读取器。
+}
 
 func (c readerConstructor) Constructor(struct{}) (io.Reader, error) {
 	return c.reader, nil
@@ -253,15 +271,21 @@ func TestNilResult(t *testing.T) {
 	}
 }
 
-type textConstructor struct{ calls int }
+type textConstructor struct {
+	calls int // 记录构造方法被调用的次数。
+}
 
 func (c *textConstructor) Constructor() (*strings.Reader, error) {
 	c.calls++
 	return strings.NewReader("mote"), nil
 }
 
-type readerDeps struct{ Reader io.Reader }
-type consumer struct{ reader io.Reader }
+type readerDeps struct {
+	Reader io.Reader // 由容器按接口类型注入的读取器。
+}
+type consumer struct {
+	reader io.Reader // 消费者实际收到的读取器实例。
+}
 type consumerConstructor struct{}
 
 func (consumerConstructor) Constructor(d readerDeps) (*consumer, error) {
@@ -340,9 +364,9 @@ func (circularReader) Constructor(io.Reader) (*strings.Reader, error) {
 func TestInvalidBind(t *testing.T) {
 	bind := di.Bind[io.Reader, *strings.Reader]()
 	for _, tc := range []struct {
-		name      string
-		providers []di.Provider
-		want      string
+		name      string        // 接口绑定校验场景的名称。
+		providers []di.Provider // 构造接口绑定场景所需的注册声明。
+		want      string        // 构建错误中应包含的提示。
 	}{
 		{"非接口", []di.Provider{di.Bind[int, int]()}, "requires an interface"},
 		{"未实现接口", []di.Provider{di.Bind[io.Reader, string]()}, "does not implement"},

@@ -83,10 +83,14 @@ func TestModeAndLiveChanges(t *testing.T) {
 	buf.Reset()
 	child.Debug("请求", "player_id", 17, "Authorization", "private")
 	var record struct {
-		Level, Mode, Service, Token string
-		Request                     struct {
-			PlayerID      int `json:"player_id"`
-			Authorization string
+		Level   string // 热更新后实际输出的日志级别。
+		Mode    string // 节点自动附加的运行模式。
+		Service string // 派生日志绑定的服务名。
+		Token   string // 预期已脱敏的固定令牌字段。
+		// Request 保存本次调用写入的请求分组字段。
+		Request struct {
+			PlayerID      int    `json:"player_id"` // 验证分组后保留的玩家编号。
+			Authorization string // 预期已脱敏的请求授权字段。
 		}
 	}
 	if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
@@ -108,9 +112,9 @@ func TestModeAndLiveChanges(t *testing.T) {
 }
 
 type sink struct {
-	bytes.Buffer
-	flushes int
-	failure error
+	bytes.Buffer       // 保存输出内容，供测试检查日志行。
+	flushes      int   // 记录输出缓冲区的刷新次数。
+	failure      error // 模拟刷新失败时返回的错误。
 }
 
 func (s *sink) Flush() error {
@@ -118,7 +122,9 @@ func (s *sink) Flush() error {
 	return s.failure
 }
 
-type worker struct{ log *slog.Logger }
+type worker struct {
+	log *slog.Logger // 绑定玩家服务名的派生日志。
+}
 
 func (w *worker) Constructor(l *logger.Logger) {
 	w.log = l.With("service", "player")
@@ -279,7 +285,9 @@ func TestBuildRollbackFlushesNodeLogger(t *testing.T) {
 	}
 }
 
-type badWriter struct{ err error }
+type badWriter struct {
+	err error // 模拟主输出写入失败时返回的错误。
+}
 
 func (w badWriter) Write([]byte) (int, error) { return 0, w.err }
 
@@ -316,12 +324,12 @@ func TestBootstrapAndWriteFailure(t *testing.T) {
 
 // 用受控的慢输出阻塞首批写入，后续日志必须能够继续入队。
 type blockedSink struct {
-	first   sync.Once
-	entered chan struct{}
-	release chan struct{}
-	buf     bytes.Buffer
-	calls   int
-	flushes int
+	first   sync.Once     // 保证只阻塞第一次写入。
+	entered chan struct{} // 关闭时通知测试首批写入已开始。
+	release chan struct{} // 关闭时允许阻塞中的首批写入继续。
+	buf     bytes.Buffer  // 保存解除阻塞后实际写出的内容。
+	calls   int           // 底层写入次数，用于检查合批效果。
+	flushes int           // 缓冲区的实际刷新次数。
 }
 
 func (w *blockedSink) Write(p []byte) (int, error) {
@@ -396,9 +404,9 @@ func TestAsyncBacklogReloadAndShutdown(t *testing.T) {
 
 func TestModeDefaultsAndLargeRecord(t *testing.T) {
 	for _, tc := range []struct {
-		mode     app.Mode
-		data     string
-		capacity int
+		mode     app.Mode // 创建日志实例时采用的节点模式。
+		data     string   // 指定输出方式和队列参数的 YAML 配置。
+		capacity int      // 预期队列容量，同步模式为零。
 	}{
 		{app.Cluster, "logger: {}", 8192},
 		{app.Cluster, "logger: {async: false}", 0},
@@ -473,8 +481,9 @@ func TestAsyncWithResolvesOnce(t *testing.T) {
 // 两种模式均包含格式化和最终排空，单独报告丢弃率，避免把丢弃视为成功写入。
 func BenchmarkLogger(b *testing.B) {
 	for _, tc := range []struct {
-		name, data string
-		file       bool
+		name string // 区分输出目标及写入方式的基准名称。
+		data string // 基准测试使用的日志配置。
+		file bool   // 为真时写临时文件，否则丢弃输出。
 	}{
 		{"Discard/Sync", "logger: {async: false}", false},
 		{"Discard/Async", "logger: {async: true}", false},

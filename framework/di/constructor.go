@@ -50,14 +50,14 @@ func (s *snapshot) injection(t reflect.Type) (*constructor, error) {
 
 // 依赖排序与实际注入共用同一份参数清单，避免两处解析规则不一致。
 type binding struct {
-	value     reflect.Value
-	method    reflect.Value
-	impl      reflect.Type
-	group     reflect.Type
-	inputs    []reflect.Type
-	parentArg reflect.Type
-	alias     bool
-	lifetime  lifetime
+	value     reflect.Value  // 已校验的外部实例，构建时直接写入快照。
+	method    reflect.Value  // 工厂上已绑定的构造方法，或直接注册类型的未绑定方法。
+	impl      reflect.Type   // 直接注册或外部注入时的接收者类型。
+	group     reflect.Type   // 按字段注入的单个结构体参数类型，普通形参模式下为 nil。
+	inputs    []reflect.Type // 按形参或结构体字段顺序排列的依赖类型。
+	parentArg reflect.Type   // 已校验的 Parent 参数类型，排序时跳过这条节点依赖。
+	alias     bool           // 标记接口别名，构建时复用目标条目。
+	lifetime  lifetime       // 从注册声明继承的生命周期，用于校验依赖和安排构造。
 }
 
 func (p Provider) parse() (reflect.Type, binding, error) {
@@ -140,11 +140,11 @@ func (b *binding) parseInputs(fn reflect.Type, offset int, output reflect.Type) 
 
 // constructor 只保存方法和已解析的参数。接收者由每次调用单独提供。
 type constructor struct {
-	name   string
-	target reflect.Type
-	direct bool
-	method reflect.Value
-	args   []reflect.Value
+	name   string          // 由作用域名和注册类型组成的对象名称，用于错误定位和生命周期交接。
+	target reflect.Type    // 构造或注入的目标类型。
+	direct bool            // 调用构造方法时是否需要显式传入实例接收者。
+	method reflect.Value   // 要调用的 Constructor，直接注册的类型可省略该方法。
+	args   []reflect.Value // 已绑定的依赖实参，不含每次调用单独提供的接收者。
 }
 
 // prepare 在声明作用域绑定共享依赖。一次性对象复用参数，不复用实例。

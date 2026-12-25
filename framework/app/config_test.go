@@ -13,9 +13,15 @@ import (
 	"github.com/mimis-s/mote/framework/di"
 )
 
-type nodeSettings struct{ Zone string }
-type serviceSettings struct{ Name string }
-type configuredProbe struct{ *probe }
+type nodeSettings struct {
+	Zone string // 节点配置中的区服标识。
+}
+type serviceSettings struct {
+	Name string // 服务配置中的名称。
+}
+type configuredProbe struct {
+	*probe // 验证配置注入和服务启停的探针。
+}
 
 func (p *configuredProbe) Constructor(mode app.Mode, node *cfg.Live[nodeSettings], service *cfg.Live[serviceSettings], events *[]string) {
 	p.probe = &probe{name: string(mode) + "/" + node.Get().Zone + "/" + service.Get().Name, events: events}

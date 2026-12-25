@@ -60,8 +60,8 @@ func NewBuilderFromArgs(args []string) (*Builder, error) {
 // 参数解析时提前检查配置文件。首次构建复用这次读取，后续构建各自加载新配置。
 // Builder 在同一个协程内复用，每个节点独立管理订阅和轮询周期。
 type configFile struct {
-	path  string
-	first *config.Config
+	path  string         // 后续构建节点时重新读取的 YAML 文件路径。
+	first *config.Config // 解析参数时预加载的配置，首次构建取走后置空。
 }
 
 func (f *configFile) Constructor() (*config.Config, error) {

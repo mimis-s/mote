@@ -9,7 +9,9 @@ import (
 	"github.com/mimis-s/mote/framework/di"
 )
 
-type modeProbe struct{ *probe }
+type modeProbe struct {
+	*probe // 验证运行模式注入及组件启停顺序的探针。
+}
 
 func (p *modeProbe) Constructor(mode app.Mode, events *[]string) {
 	p.probe = &probe{name: string(mode), events: events}

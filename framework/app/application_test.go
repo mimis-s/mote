@@ -12,10 +12,12 @@ import (
 )
 
 type runLog struct {
-	events []string
-	fail   error
+	events []string // 按调用顺序记录服务器的生命周期事件。
+	fail   error    // 模拟 Start 返回的启动错误。
 }
-type server struct{ log *runLog }
+type server struct {
+	log *runLog // 启停方法共用的事件记录和故障设置。
+}
 
 func (s *server) Constructor(log *runLog) { s.log = log }
 func (s *server) Init(context.Context) error {

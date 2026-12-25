@@ -16,21 +16,21 @@ import (
 
 // Config 管理一个配置文件。加载后通过指针共享，不可复制。
 type Config struct {
-	path      string
-	mu        sync.Mutex // 只保护订阅变更、轮询状态和快照发布。
-	reloadMu  sync.Mutex // 串行执行解析与校验，取消订阅无需等待。
-	current   *snapshot  // 由 reloadMu 保护，业务读取直接使用 Live 内的原子指针。
-	subs      []subscription
-	pending   []func()
-	notifying bool
-	interval  time.Duration
-	stop      chan struct{}
+	path      string         // 初次加载和后续重载使用的 YAML 文件路径。
+	mu        sync.Mutex     // 保护订阅列表、轮询状态、快照发布和待执行的通知。
+	reloadMu  sync.Mutex     // 串行执行解析与校验，取消订阅无需等待。
+	current   *snapshot      // 由 reloadMu 保护，业务读取直接使用 Live 内的原子指针。
+	subs      []subscription // 重载时需要一起校验和发布的活跃订阅。
+	pending   []func()       // 快照发布后等待在锁外执行的变更回调。
+	notifying bool           // 标记是否正在分发通知，避免并发或嵌套分发。
+	interval  time.Duration  // 文件轮询间隔，默认 5 秒，设为 0 时仅手动重载。
+	stop      chan struct{}  // 关闭时终止本轮轮询，并阻止旧轮询发布配置。
 }
 
 // 发布后不再修改。配置原文用于识别内容未变化的轮询。
 type snapshot struct {
-	data     []byte
-	sections map[string]yaml.Node
+	data     []byte               // 配置原文，用于跳过内容未变的重载。
+	sections map[string]yaml.Node // 按顶层配置段名称索引的 YAML 节点，订阅时按类型解码。
 }
 
 // Load 只读取一份 YAML 文档。具体配置段延迟到使用时再做类型检查。

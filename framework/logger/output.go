@@ -13,9 +13,19 @@ import (
 
 // Stats 是单个输出实例的监控快照。只在采集时读取，不依赖特定的监控库。
 type Stats struct {
-	QueueSize, QueueCapacity, HighWatermark              int
-	Written, Batches, WriteErrors, Fallback              uint64
-	DroppedDebug, DroppedInfo, DroppedWarn, DroppedError uint64
+	QueueSize     int // 当前排队条数，不含 Worker 已取出的批次。
+	QueueCapacity int // 队列最多容纳的日志条数，同步模式为 0。
+	HighWatermark int // 实例启动以来的最大排队条数。
+
+	Written     uint64 // 主输出累计成功写入的日志条数。
+	Batches     uint64 // 主输出累计成功写入的批次数，同步模式每条算一批。
+	WriteErrors uint64 // 主输出写入、应急写入和缓冲刷新累计失败次数。
+	Fallback    uint64 // 累计尝试转写标准错误的日志条数。
+
+	DroppedDebug uint64 // 达到普通日志入队上限后丢弃的 DEBUG 条数。
+	DroppedInfo  uint64 // 达到普通日志入队上限后丢弃的 INFO 条数。
+	DroppedWarn  uint64 // 仅剩 ERROR 预留容量或队列已满时丢弃的 WARN 条数。
+	DroppedError uint64 // 队列已满且应急写入受限时丢弃的 ERROR 条数。
 }
 
 // Stats 采集时只短暂持有队列锁，不等待底层写入。
@@ -39,22 +49,27 @@ func (l *Logger) Stats() Stats {
 }
 
 type output struct {
-	current        atomic.Pointer[Config]
-	writer, stderr io.Writer
-	queue          *queue
-	writeMu        sync.Mutex // 仅同步模式使用，异步模式只有一个消费者。
-	closed         atomic.Bool
-	stop           sync.Once
-	done           chan struct{}
+	current atomic.Pointer[Config] // 最近一次生效的只读日志配置。
+	writer  io.Writer              // 正常写入的目标，默认使用标准输出。
+	stderr  io.Writer              // 主输出失败或队列满时的应急输出目标。
+	queue   *queue                 // 异步模式的环形队列，同步模式为 nil。
+	writeMu sync.Mutex             // 同步模式下串行化写入和关闭时的刷新。
+	closed  atomic.Bool            // 标记关闭已开始，阻止新的日志调用。
+	stop    sync.Once              // 保证只取消一次订阅并启动一次排空流程。
+	done    chan struct{}          // 写入、排空和刷新结束后关闭，允许多个调用方等待。
 
-	written, batches, writeErrors, fallbacks atomic.Uint64
-	errMu                                    sync.Mutex
-	writeErr, flushErr                       error
+	written     atomic.Uint64 // 主输出成功写入的日志总条数。
+	batches     atomic.Uint64 // 主输出成功写入的总批次数。
+	writeErrors atomic.Uint64 // 所有输出写入或刷新失败的总次数。
+	fallbacks   atomic.Uint64 // 尝试应急写入的日志总条数。
+	errMu       sync.Mutex    // 保护首次写入错误和首次刷新错误的记录。
+	writeErr    error         // 首次写入失败的原因，关闭时返回。
+	flushErr    error         // 首次刷新失败的原因，关闭时返回。
 }
 
 type levelWriter struct {
-	out   *output
-	level priority
+	out   *output  // 接收格式化字节的共享输出对象。
+	level priority // 异步入队时用于判断预留容量和丢弃策略的优先级。
 }
 
 func (w levelWriter) Write(p []byte) (int, error) {

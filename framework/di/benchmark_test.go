@@ -7,7 +7,9 @@ import (
 	"github.com/mimis-s/mote/framework/di"
 )
 
-type benchTask struct{ cache *cache }
+type benchTask struct {
+	cache *cache // 一次性任务构造时注入的共享缓存。
+}
 
 func (t *benchTask) Constructor(c *cache) { t.cache = c }
 

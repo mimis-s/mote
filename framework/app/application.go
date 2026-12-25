@@ -25,22 +25,23 @@ const (
 
 // Application 管理一个节点。超时配置应在启动前设定。
 type Application struct {
+	// StartTimeout 指定所有组件共享的启动时限，默认 30 秒。
 	StartTimeout time.Duration
-	StopTimeout  time.Duration
+	// StopTimeout 指定启动回滚和自动停服的清理时限，默认 30 秒。
+	StopTimeout time.Duration
 
-	node  *di.Container
-	ready chan struct{}
-	done  chan struct{}
-	steps []step
+	node  *di.Container // 节点根容器，持有共享依赖和各服务作用域。
+	ready chan struct{} // 所有组件启动成功后关闭，通知等待方节点已就绪。
+	done  chan struct{} // 节点停服或启动失败清理结束后关闭。
+	steps []step        // 按启动顺序保存仍由应用管理的组件。
 
-	// busy 串行化启停。执行组件方法时不持有 mu。
-	mu              sync.Mutex
-	busy            chan struct{}
-	phase           phase
-	ran             bool
-	cancelStart     context.CancelFunc
-	stoppedServices map[*di.Container]error
-	stopErr         error
+	mu              sync.Mutex              // 保护启停状态，调用组件方法前释放。
+	busy            chan struct{}           // 当前启停操作完成时关闭，空闲时为 nil。
+	phase           phase                   // 节点当前所处的生命周期阶段。
+	ran             bool                    // 标记是否已调用过 Run，防止重复运行。
+	cancelStart     context.CancelFunc      // 整个节点停服时用于取消正在进行的启动。
+	stoppedServices map[*di.Container]error // 各服务单独停服的结果，重复停止时直接返回。
+	stopErr         error                   // 节点停服或启动回滚期间的清理错误。
 }
 
 // New 接收已完成依赖登记的根容器，启动和停服各自默认限时 30 秒。

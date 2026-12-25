@@ -17,22 +17,22 @@ type Owner interface {
 }
 
 type object struct {
-	name    string
-	value   any
-	managed bool
+	name    string // 包含作用域和注册类型的对象名称。
+	value   any    // 容器负责释放的实例，移交给 Owner 后置空。
+	managed bool   // 是否允许 Owner 接管该实例的生命周期。
 }
 
 // 每个容器只记录自己构造的对象。节点锁保护整棵树的使用计数和关闭标志。
 type scopeState struct {
-	owned     []object
-	mu        sync.Mutex
-	owner     Owner
-	ready     <-chan struct{}
-	users     int
-	idle      chan struct{}
-	attaching bool
-	once      sync.Once
-	closeErr  error
+	owned     []object        // 本地构造的共享对象，按构造顺序记录、逆序释放。
+	mu        sync.Mutex      // 仅使用根节点的锁，协调各作用域的接管、使用和关闭。
+	owner     Owner           // 接管共享组件并为一次性组件执行启停的对象。
+	ready     <-chan struct{} // 已接管的作用域等待此通道关闭后才允许 Inject 和 Use。
+	users     int             // 当前作用域尚未结束的 Inject 和 Use 调用数，包含清理阶段。
+	idle      chan struct{}   // 停服时按需创建，最后一个使用者退出时关闭。
+	attaching bool            // 节点正在移交对象所有权时阻止并发关闭。
+	once      sync.Once       // 保证多次 Close 只执行一次资源释放。
+	closeErr  error           // 首次释放资源的结果，供后续 Close 复用。
 }
 
 func (c *Container) root() *Container {

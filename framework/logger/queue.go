@@ -53,21 +53,22 @@ const (
 
 // 所有级别共用一个先进先出的队列。预留容量只影响入队，不改变写出顺序。
 type queue struct {
-	mu               sync.Mutex
-	ready            chan struct{}
-	timer            *time.Timer // 仅由单个 Worker 使用。
-	ring             []*bytes.Buffer
-	head, size, peak int
-	wakeAt           int // 0 表示 Worker 未等待，空闲时为 1，合批时为目标条数。
-	urgent           int // 从队首到最后一条 WARN 或 ERROR 的条数。
-	limits           [priorities]int
-	drops            [priorities]uint64
-	closed           bool
+	mu     sync.Mutex         // 保护队列读写、唤醒条件和应急限频状态。
+	ready  chan struct{}      // 通知 Worker 开始取批，关闭通道可中断等待。
+	timer  *time.Timer        // 单个 Worker 复用的合批等待计时器。
+	ring   []*bytes.Buffer    // 按入队顺序循环存放已格式化的日志字节。
+	head   int                // 下一条待取日志的槽位下标。
+	size   int                // 当前尚未出队的日志条数。
+	peak   int                // 队列曾经达到的最大积压条数。
+	wakeAt int                // 0 表示 Worker 未等待，空闲时为 1，合批时为目标条数。
+	urgent int                // 从队首到最后一条 WARN 或 ERROR 的条数。
+	limits [priorities]int    // 各优先级停止接收入队的积压阈值。
+	drops  [priorities]uint64 // 各优先级累计丢弃的日志条数。
+	closed bool               // 关闭后拒绝新日志，允许取完剩余记录。
 
-	// 仅在错误日志也无法入队时限频。关闭入口后等待已接收的降级写入返回。
-	window    time.Time
-	used      int
-	emergency sync.WaitGroup
+	window    time.Time      // 队列满时 ERROR 应急写入的当前限频窗口起点。
+	used      int            // 当前窗口内已使用的应急写入次数。
+	emergency sync.WaitGroup // 关闭时等待已获准的应急写入全部返回。
 }
 
 func newQueue(capacity int) *queue {

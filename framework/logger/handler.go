@@ -8,13 +8,14 @@ import (
 
 // 标准处理器在业务协程完成格式化。按级别绑定写入端，避免从文本反解析级别。
 type formats struct {
-	text, json slog.Handler
+	text slog.Handler // 将记录编码为单行文本的标准处理器。
+	json slog.Handler // 将记录编码为单行 JSON 的标准处理器。
 }
 
 type handler struct {
-	out     *output
-	cluster bool
-	formats []formats
+	out     *output   // 提供当前配置和关闭状态的共享输出对象。
+	cluster bool      // 未指定格式时，集群模式默认使用 JSON。
+	formats []formats // 异步模式按优先级选择处理器，同步模式共用第一组。
 }
 
 func newHandler(out *output, cluster bool) *handler {

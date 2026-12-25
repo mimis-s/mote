@@ -29,9 +29,9 @@ func resolve[T any](t *testing.T, scope *di.Container) T {
 }
 
 type probe struct {
-	name   string
-	events *[]string
-	hook   func(context.Context, string) error
+	name   string                              // 写入事件记录的组件名称。
+	events *[]string                           // 多个组件共享的事件序列，用于校验启停顺序。
+	hook   func(context.Context, string) error // 在指定阶段模拟失败、阻塞或检查上下文的回调。
 }
 
 func (p *probe) record(ctx context.Context, phase string) error {
@@ -75,13 +75,19 @@ func startNode(t *testing.T, node *di.Container) *app.Application {
 }
 
 type named interface{ Name() string }
-type adapter struct{ source named }
+type adapter struct {
+	source named // 通过接口注入的上游组件。
+}
 type adapterCtor struct{}
 
 func (adapterCtor) Constructor(n named) (*adapter, error) { return &adapter{n}, nil }
 
-type worker struct{ *probe }
-type workerCtor struct{ events *[]string }
+type worker struct {
+	*probe // 记录下游组件的生命周期事件。
+}
+type workerCtor struct {
+	events *[]string // 构造工作组件时传入的共享事件序列。
+}
 
 func (w workerCtor) Constructor(a *adapter) (*worker, error) {
 	return &worker{&probe{name: a.source.Name() + "-worker", events: w.events}}, nil
@@ -169,7 +175,9 @@ type resource func() error
 
 func (r resource) Close() error { return r() }
 
-type managedConnection struct{ *probe }
+type managedConnection struct {
+	*probe // 用于区分应用调用 Stop 和容器调用 Close 的探针。
+}
 
 func (c *managedConnection) Close() error { return c.record(context.Background(), "close") }
 
@@ -198,7 +206,9 @@ func TestRollbackClosesOnlyOwnedResources(t *testing.T) {
 	checkEvents(t, events, "managed.init", "managed.start", "managed.stop", "session.close", "connection.close")
 }
 
-type config struct{ name string }
+type config struct {
+	name string // 区分节点和服务配置来源的名称。
+}
 
 func TestUseWaitsForReadinessAndRespectsServiceShutdown(t *testing.T) {
 	ctx := context.Background()
@@ -239,7 +249,9 @@ func TestUseWaitsForReadinessAndRespectsServiceShutdown(t *testing.T) {
 	}
 }
 
-type taskConstructor struct{ events *[]string }
+type taskConstructor struct {
+	events *[]string // 每次创建任务时共用的事件记录。
+}
 
 func (f taskConstructor) Constructor(cfg *config) (*probe, error) {
 	return &probe{name: cfg.name, events: f.events}, nil
@@ -306,8 +318,8 @@ func TestUseChecksScopeAndContext(t *testing.T) {
 func TestUseFailure(t *testing.T) {
 	failure, cleanup := errors.New("任务失败"), errors.New("释放失败")
 	for _, tc := range []struct {
-		phase string
-		want  []string
+		phase string   // 模拟一次性任务失败的阶段。
+		want  []string // 失败后预期执行的钩子及其顺序。
 	}{
 		{"construct", nil},
 		{"nil", nil},

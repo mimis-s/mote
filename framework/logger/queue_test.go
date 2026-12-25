@@ -48,9 +48,9 @@ func TestRingFIFOAndClose(t *testing.T) {
 
 func TestBatchWake(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		level priority
-		want  string
+		name  string   // 触发合批等待结束的场景名称。
+		level priority // 后续入队记录的优先级。
+		want  string   // 预期按顺序取出的日志内容。
 	}{
 		{"达到目标", info, "abcd"},
 		{"告警", warn, "ab"},
@@ -170,8 +170,8 @@ func TestReservedCapacityAndFallback(t *testing.T) {
 }
 
 type batchSink struct {
-	bytes.Buffer
-	flushes int
+	bytes.Buffer     // 保存各批次拼接后的日志内容。
+	flushes      int // 用于验证持续积压和空闲时的刷新次数。
 }
 
 func (w *batchSink) Flush() error {
@@ -181,8 +181,8 @@ func (w *batchSink) Flush() error {
 
 func TestFlushWhileBusyAndOnIdle(t *testing.T) {
 	for _, tc := range []struct {
-		interval time.Duration
-		want     int
+		interval time.Duration // 本轮设置的缓冲区刷新间隔。
+		want     int           // 本轮预期的刷新次数。
 	}{{time.Hour, 1}, {50 * time.Millisecond, 3}} {
 		w := new(batchSink)
 		o := &output{writer: w, queue: newQueue(16), done: make(chan struct{})}
