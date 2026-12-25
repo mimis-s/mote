@@ -46,6 +46,63 @@ func TestRingFIFOAndClose(t *testing.T) {
 	}
 }
 
+func TestAdaptiveBatch(t *testing.T) {
+	for _, tc := range []struct {
+		size int // 出队前的积压条数。
+		want int // 默认容量下本批应取走的条数。
+	}{
+		{1, 1}, {6143, 1024}, {6144, 1024},
+		{12287, 1024}, {12288, 2048},
+		{18431, 2048}, {18432, 4096}, {24576, 4096},
+	} {
+		q := newQueue(defaultQueueSize)
+		record := bytes.NewBufferString("a")
+		for range tc.size {
+			q.push(fault, record)
+		}
+		batch := q.popBatch(nil, func() int { return 0 }, 0)
+		if len(batch) != tc.want || q.size != tc.size-tc.want {
+			t.Fatalf("积压 %d 条，取出 %d 条，剩余 %d 条", tc.size, len(batch), q.size)
+		}
+	}
+}
+
+func TestAdaptiveBatchReloadAndDrain(t *testing.T) {
+	q := newQueue(defaultQueueSize)
+	o := &output{queue: q}
+	o.current.Store(&Config{})
+	for i := range 20000 {
+		if q.push(info, bytes.NewBufferString(fmt.Sprint(i))) != accepted {
+			t.Fatalf("默认空队列无法容纳 20000 条普通日志，第 %d 条被丢弃", i)
+		}
+	}
+	var seen int
+	pop := func(want int) {
+		t.Helper()
+		batch := q.popBatch(nil, o.batchSize, 0)
+		if len(batch) != want {
+			t.Fatalf("已消费 %d 条，本批期望 %d 条，得到 %d 条", seen, want, len(batch))
+		}
+		for _, b := range batch {
+			if b.String() != fmt.Sprint(seen) {
+				t.Fatalf("日志乱序，期望 %d，得到 %s", seen, b)
+			}
+			seen++
+		}
+	}
+	pop(4096)
+	o.current.Store(&Config{BatchSize: 256})
+	pop(256)
+	o.current.Store(&Config{})
+	q.close()
+	pop(2048)
+	pop(2048)
+	for seen < 20000 {
+		pop(min(1024, 20000-seen))
+	}
+	pop(0)
+}
+
 func TestBatchWake(t *testing.T) {
 	for _, tc := range []struct {
 		name  string   // 触发合批等待结束的场景名称。
@@ -53,6 +110,7 @@ func TestBatchWake(t *testing.T) {
 		want  string   // 预期按顺序取出的日志内容。
 	}{
 		{"达到目标", info, "abcd"},
+		{"等待期间热更", info, "ab"},
 		{"告警", warn, "ab"},
 		{"错误", fault, "ab"},
 		{"关闭", info, "a"},
@@ -60,11 +118,13 @@ func TestBatchWake(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			q := newQueue(16)
 			defer q.close()
+			o := &output{queue: q}
+			o.current.Store(&Config{})
 			q.push(info, bytes.NewBufferString("a"))
 			result := make(chan string, 1)
 			go func() {
 				var got string
-				for _, b := range q.popBatch(nil, func() int { return 8 }, time.Hour) {
+				for _, b := range q.popBatch(nil, o.batchSize, time.Hour) {
 					got += b.String()
 				}
 				result <- got
@@ -85,9 +145,15 @@ func TestBatchWake(t *testing.T) {
 					time.Sleep(time.Millisecond)
 				}
 			}
-			if tc.want == "a" {
+			switch tc.name {
+			case "关闭":
 				q.close()
-			} else {
+			case "等待期间热更":
+				o.current.Store(&Config{BatchSize: 2})
+				for _, v := range []string{"b", "c", "d"} {
+					q.push(info, bytes.NewBufferString(v))
+				}
+			default:
 				for _, c := range tc.want[1:] {
 					q.push(tc.level, bytes.NewBufferString(string(c)))
 				}
@@ -136,24 +202,25 @@ func TestBatchTimeoutAndUrgentFIFO(t *testing.T) {
 
 func TestReservedCapacityAndFallback(t *testing.T) {
 	var stderr bytes.Buffer
-	o := &output{queue: newQueue(8192), stderr: &stderr}
+	o := &output{queue: newQueue(defaultQueueSize), stderr: &stderr}
 	l := &Logger{out: o}
 	send := func(level priority, count int) {
-		w := levelWriter{o, level}
 		for i := range count {
-			if _, err := fmt.Fprintf(w, "record-%d\n", i); err != nil {
+			b := buffers.Get().(*bytes.Buffer)
+			fmt.Fprintf(b, "record-%d\n", i)
+			if err := o.submit(level, b); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	send(info, 7168)
+	send(info, 21504)
 	send(info, 1)
 	send(debug, 1)
-	send(warn, 769)
-	send(fault, 256)
+	send(warn, 2305)
+	send(fault, 768)
 	send(fault, emergencyPerSecond+1)
 	s := l.Stats()
-	if s.QueueSize != 8192 || s.HighWatermark != 8192 || s.QueueCapacity != 8192 ||
+	if s.QueueSize != 24576 || s.HighWatermark != 24576 || s.QueueCapacity != 24576 ||
 		s.DroppedInfo != 1 || s.DroppedDebug != 1 || s.DroppedWarn != 1 || s.DroppedError != 1 ||
 		s.Fallback != emergencyPerSecond || bytes.Count(stderr.Bytes(), []byte("\n")) != emergencyPerSecond {
 		t.Fatalf("分级容量或降级计数错误 %+v", s)
@@ -164,7 +231,7 @@ func TestReservedCapacityAndFallback(t *testing.T) {
 		t.Fatal("下个时间窗口应允许应急输出")
 	}
 	o.queue.close()
-	for _, b := range o.queue.popBatch(nil, func() int { return 8192 }, 0) {
+	for _, b := range o.queue.popBatch(nil, func() int { return defaultQueueSize }, 0) {
 		recycle(b)
 	}
 }

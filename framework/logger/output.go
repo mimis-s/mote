@@ -67,39 +67,34 @@ type output struct {
 	flushErr    error         // 首次刷新失败的原因，关闭时返回。
 }
 
-type levelWriter struct {
-	out   *output  // 接收格式化字节的共享输出对象。
-	level priority // 异步入队时用于判断预留容量和丢弃策略的优先级。
-}
-
-func (w levelWriter) Write(p []byte) (int, error) {
-	o := w.out
+// submit 接管已格式化的缓冲区。只有成功入队时才交给 Worker 回收。
+func (o *output) submit(level priority, b *bytes.Buffer) error {
 	if o.queue == nil {
+		defer recycle(b)
 		o.writeMu.Lock()
 		defer o.writeMu.Unlock()
 		if o.closed.Load() {
-			return 0, io.ErrClosedPipe
+			return io.ErrClosedPipe
 		}
-		return o.write(p, 1)
+		_, err := o.write(b.Bytes(), 1)
+		return err
 	}
 
-	// slog 返回后会复用 p，队列只持有自己的字节副本。
-	b := buffers.Get().(*bytes.Buffer)
-	b.Write(p)
-	status := o.queue.push(w.level, b)
+	status := o.queue.push(level, b)
 	if status == accepted {
-		return len(p), nil
+		return nil
 	}
-	recycle(b)
+	defer recycle(b)
 	switch status {
 	case closed:
-		return 0, io.ErrClosedPipe
+		return io.ErrClosedPipe
 	case fallback:
 		defer o.queue.emergency.Done()
-		return o.fallback(p, 1)
+		_, err := o.fallback(b.Bytes(), 1)
+		return err
 	default:
 		// 丢弃已按级别计数，不能在这里递归写日志。
-		return len(p), nil
+		return nil
 	}
 }
 
@@ -137,7 +132,9 @@ func (o *output) write(p []byte, count int) (int, error) {
 	n, err := writeFull(o.writer, p)
 	if err != nil {
 		o.failure(err, false)
-		_, _ = o.fallback(p, count)
+		if o.stderr != nil {
+			_, _ = o.fallback(p, count)
+		}
 		return n, err
 	}
 	o.written.Add(uint64(count))
@@ -154,10 +151,7 @@ func (o *output) flush() {
 }
 
 func (o *output) batchSize() int {
-	if n := o.current.Load().BatchSize; n > 0 {
-		return n
-	}
-	return 256
+	return o.current.Load().BatchSize
 }
 
 const (

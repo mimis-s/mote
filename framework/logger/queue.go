@@ -7,8 +7,12 @@ import (
 	"time"
 )
 
-// 只限制对象池保留的容量，超大日志仍正常入队和写出。
-const maxPooledCapacity = 64 << 10
+const (
+	defaultQueueSize = 24576
+	baseBatchSize    = 1024
+	// 只限制对象池保留的容量，超大日志仍正常入队和写出。
+	maxPooledCapacity = 64 << 10
+)
 
 var buffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
@@ -149,6 +153,21 @@ func (q *queue) waitForBatch(target int, wait time.Duration) {
 	}
 }
 
+// batchLimit 在队列锁内根据当前积压选择上限。显式配置的批次大小始终优先。
+func (q *queue) batchLimit(configured int) int {
+	if configured > 0 {
+		return configured
+	}
+	switch {
+	case q.size*4 >= len(q.ring)*3:
+		return baseBatchSize * 4
+	case q.size*2 >= len(q.ring):
+		return baseBatchSize * 2
+	default:
+		return baseBatchSize
+	}
+}
+
 // popBatch 只在持续写入且不足一批时短暂合批。返回空批表示排空结束。
 func (q *queue) popBatch(dst []*bytes.Buffer, batchSize func() int, wait time.Duration) []*bytes.Buffer {
 	q.mu.Lock()
@@ -160,12 +179,13 @@ func (q *queue) popBatch(dst []*bytes.Buffer, batchSize func() int, wait time.Du
 		q.mu.Lock()
 	}
 	// 空闲期间可能发生热更新，唤醒后再读取批次大小。
-	limit := batchSize()
-	// 给生产者留出余量，避免小队列为了凑批触发丢弃。
+	limit := q.batchLimit(batchSize())
+	// 到达四分之一容量就立即出队，不为扩大批次等待更多日志。
 	target := min(limit, len(q.ring)/4)
 	if wait > 0 && !q.closed && q.urgent == 0 && q.size < target {
 		q.waitForBatch(target, wait)
-		limit = batchSize()
+		// 等待期间可能越过多个积压阈值，也可能收到新的批次配置。
+		limit = q.batchLimit(batchSize())
 	}
 	n := min(q.size, limit)
 	// 环形队列最多分成两段，按段复制并清理引用。

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/slogtest"
 	"time"
 
 	"github.com/mimis-s/mote/framework/app"
@@ -106,7 +107,7 @@ func TestModeAndLiveChanges(t *testing.T) {
 	buf.Reset()
 	child.Info("忽略")
 	child.Warn("警告")
-	if strings.Count(buf.String(), "\n") != 1 || !strings.Contains(buf.String(), "level=WARN") {
+	if strings.Count(buf.String(), "\n") != 1 || !strings.Contains(buf.String(), "  WARN   player        警告  ") {
 		t.Fatalf("恢复默认格式后输出有误 %q", buf.String())
 	}
 }
@@ -229,7 +230,7 @@ func TestConcurrentLoggingAndReload(t *testing.T) {
 		t.Fatalf("实际行数为 %d", len(lines))
 	}
 	for _, line := range lines {
-		if !json.Valid([]byte(line)) && !(strings.HasPrefix(line, "time=") && strings.Contains(line, "msg=请求 mode=cluster worker=")) {
+		if !json.Valid([]byte(line)) && !strings.Contains(line, "  INFO   -             请求  mode=cluster  worker=") {
 			t.Fatalf("并发写入的记录不完整 %q", line)
 		}
 	}
@@ -408,7 +409,9 @@ func TestModeDefaultsAndLargeRecord(t *testing.T) {
 		data     string   // 指定输出方式和队列参数的 YAML 配置。
 		capacity int      // 预期队列容量，同步模式为零。
 	}{
-		{app.Cluster, "logger: {}", 8192},
+		{app.Cluster, "logger: {}", 24576},
+		{app.Cluster, "logger: {queue_size: 0, batch_size: 0}", 24576},
+		{app.Cluster, "logger: {queue_size: 8192, batch_size: 256}", 8192},
 		{app.Cluster, "logger: {async: false}", 0},
 		{app.Standalone, "logger: {}", 0},
 		{app.Standalone, "logger: {async: true, queue_size: 1}", 1},
@@ -478,6 +481,17 @@ func TestAsyncWithResolvesOnce(t *testing.T) {
 	}
 }
 
+// 模拟玩家 Actor 创建时从服务日志派生自己的日志。
+func BenchmarkLoggerWith(b *testing.B) {
+	root, _ := newLog(b, app.Cluster, io.Discard, "logger: {}")
+	service := root.With("service", "player")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = service.With("player_id", i)
+	}
+}
+
 // 两种模式均包含格式化和最终排空，单独报告丢弃率，避免把丢弃视为成功写入。
 func BenchmarkLogger(b *testing.B) {
 	for _, tc := range []struct {
@@ -520,5 +534,115 @@ func BenchmarkLogger(b *testing.B) {
 			b.ReportMetric(100*float64(s.DroppedInfo)/float64(b.N), "drop-%")
 			b.ReportMetric(float64(s.Written)/float64(s.Batches), "records/batch")
 		})
+	}
+}
+
+func TestJSONHandlerContract(t *testing.T) {
+	var buf bytes.Buffer
+	log, _ := newLog(t, app.Standalone, &buf, "logger: {format: json}")
+	err := slogtest.TestHandler(log.Handler(), func() []map[string]any {
+		var records []map[string]any
+		for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+			var record map[string]any
+			if err := json.Unmarshal(line, &record); err != nil {
+				t.Fatal(err)
+			}
+			records = append(records, record)
+		}
+		return records
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTextColumns(t *testing.T) {
+	var buf bytes.Buffer
+	log, _ := newLog(t, app.Standalone, &buf, "logger: {level: debug}")
+	at := time.Date(2026, 1, 1, 14, 32, 8, 125000000, time.UTC)
+	write := func(l *slog.Logger, level slog.Level, msg string, attrs ...slog.Attr) {
+		t.Helper()
+		r := slog.NewRecord(at, level, msg, 0)
+		r.AddAttrs(attrs...)
+		if err := l.Handler().Handle(context.Background(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(log.With("service", "player"), slog.LevelInfo, "玩家登录", slog.Int("player_id", 10001))
+	write(log.Logger, slog.LevelDebug, "连接建立", slog.String("service", "gateway"))
+	write(log.With("service", "战斗"), slog.LevelWarn, "比赛超时")
+	write(log.Logger, slog.LevelError, "启动失败")
+	write(log.With("service", "very-long-service"), slog.LevelInfo, "启动")
+	want := "14:32:08.125  INFO   player        玩家登录  mode=standalone  player_id=10001\n" +
+		"14:32:08.125  DEBUG  gateway       连接建立  mode=standalone\n" +
+		"14:32:08.125  WARN   战斗          比赛超时  mode=standalone\n" +
+		"14:32:08.125  ERROR  -             启动失败  mode=standalone\n" +
+		"14:32:08.125  INFO   very-long-service  启动  mode=standalone\n"
+	if buf.String() != want {
+		t.Fatalf("列格式不符，得到\n%s期望\n%s", buf.String(), want)
+	}
+}
+
+func TestGroupSnapshotAndFormatSwitch(t *testing.T) {
+	var buf bytes.Buffer
+	log, reload := newLog(t, app.Standalone, &buf, "logger: {}")
+	items := []int{7}
+	var n countedValue
+	parent := log.With("service", "player").WithGroup("request").With("items", items, "seq", &n)
+	items[0] = 8
+	child := parent.WithGroup("player").WithGroup("bag")
+	child.Info("背包", slog.Group("", "id", 13), slog.Group("auth", "Token", "private"))
+	if !strings.Contains(buf.String(), "request.items=[7]  request.seq=1  request.player.bag.id=13  request.player.bag.auth.Token=[REDACTED]") {
+		t.Fatalf("文本分组错误 %q", buf.String())
+	}
+	if err := reload("logger: {format: json}"); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	child.Info("无字段", slog.Attr{}, slog.Group("empty", slog.Attr{}))
+	child.With("id", 13).Info("背包", slog.Group("", "count", 4), slog.Group("auth", "Token", "private"))
+	parent.Info("父级", "service", "inner")
+	expected := []string{
+		`"request":{"items":[7],"seq":1}}`,
+		`"request":{"items":[7],"seq":1,"player":{"bag":{"id":13,"count":4,"auth":{"Token":"[REDACTED]"}}}}}`,
+		`"request":{"items":[7],"seq":1,"service":"inner"}}`,
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != len(expected) || n != 1 {
+		t.Fatalf("输出行数或固定字段求值次数有误 %d, %d", len(lines), n)
+	}
+	for i, line := range lines {
+		if !json.Valid([]byte(line)) || !strings.HasSuffix(line, expected[i]) || !strings.Contains(line, `"service":"player"`) {
+			t.Fatalf("第 %d 行分组有误 %q", i+1, line)
+		}
+	}
+}
+
+func TestSingleLineAndJSONValues(t *testing.T) {
+	var buf bytes.Buffer
+	log, reload := newLog(t, app.Standalone, &buf, "logger: {}")
+	child := log.With("service", "gate\nway")
+	write := func() {
+		child.Info("第一行\r\n第二行", "key\t\x00", "a\n\"b\\c", "error", errors.New("失败\n重试"),
+			"duration", 2*time.Millisecond, "invalid", "\xff", "unsupported", make(chan int))
+	}
+	write()
+	if strings.Count(buf.String(), "\n") != 1 || strings.ContainsAny(strings.TrimSuffix(buf.String(), "\n"), "\r\t\x00") {
+		t.Fatalf("文本含未转义的控制字符 %q", buf.String())
+	}
+	if err := reload("logger: {format: json}"); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	write()
+	var record map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(buf.String(), "\n") != 1 || record["service"] != "gate\nway" ||
+		record["msg"] != "第一行\r\n第二行" || record["key\t\x00"] != "a\n\"b\\c" ||
+		record["error"] != "失败\n重试" || record["duration"] != float64(2000000) ||
+		record["invalid"] != "�" || !strings.Contains(buf.String(), "!ERROR:") {
+		t.Fatalf("JSON 字段错误 %q", buf.String())
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -23,9 +22,9 @@ type Config struct {
 	Format string `yaml:"format"`
 	// Async 控制是否异步写入。nil 表示单点同步、集群异步，修改后需重启。
 	Async *bool `yaml:"async"`
-	// QueueSize 指定异步队列最多容纳的日志条数，0 表示 8192 条，修改后需重启。
+	// QueueSize 指定异步队列最多容纳的日志条数，0 表示 24576 条，修改后需重启。
 	QueueSize int `yaml:"queue_size"`
-	// BatchSize 指定异步写入时每批最多处理的日志条数，0 表示 256 条。
+	// BatchSize 为 0 时按积压自动选择 1024、2048 或 4096 条，正数指定固定的单批上限。
 	BatchSize int `yaml:"batch_size"`
 	// FlushInterval 指定异步队列持续积压时的缓冲区刷新间隔，0 表示 50ms。队列空闲时立即刷新。
 	FlushInterval time.Duration `yaml:"flush_interval"`
@@ -53,7 +52,9 @@ func (c Config) Validate() error {
 
 // Bootstrap 在配置和 DI 可用之前直接向标准错误输出文本日志。
 func Bootstrap() *slog.Logger {
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{ReplaceAttr: redact}))
+	out := &output{writer: os.Stderr}
+	out.current.Store(&Config{})
+	return slog.New(newHandler(out, false))
 }
 
 // Logger 嵌入标准日志接口。由 DI 按依赖顺序构造，在使用它的组件释放后关闭。
@@ -112,7 +113,7 @@ func (l *Logger) init(mode app.Mode, cfg *config.Live[Config], w io.Writer) erro
 	if async {
 		capacity := initial.QueueSize
 		if capacity == 0 {
-			capacity = 8192
+			capacity = defaultQueueSize
 		}
 		out.queue = newQueue(capacity)
 	}
@@ -122,13 +123,4 @@ func (l *Logger) init(mode app.Mode, cfg *config.Live[Config], w io.Writer) erro
 		go out.run(time.Now)
 	}
 	return nil
-}
-
-// 仅处理结构化字段。自由文本、错误内容及对象内部仍由业务侧避免写入凭据。
-func redact(_ []string, a slog.Attr) slog.Attr {
-	switch strings.ToLower(a.Key) {
-	case "password", "secret", "token", "access_token", "refresh_token", "authorization", "cookie", "set-cookie", "api_key", "x-api-key":
-		a.Value = slog.StringValue("[REDACTED]")
-	}
-	return a
 }
