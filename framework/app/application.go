@@ -30,10 +30,14 @@ type Application struct {
 	// StopTimeout 指定启动回滚和自动停服的清理时限，默认 30 秒。
 	StopTimeout time.Duration
 
-	node  *di.Container // 节点根容器，持有共享依赖和各服务作用域。
-	ready chan struct{} // 所有组件启动成功后关闭，通知等待方节点已就绪。
-	done  chan struct{} // 节点停服或启动失败清理结束后关闭。
-	steps []step        // 按启动顺序保存仍由应用管理的组件。
+	node      *di.Container // 节点根容器，持有共享依赖和各服务作用域。
+	ready     chan struct{} // 所有组件启动成功后关闭，通知等待方节点已就绪。
+	done      chan struct{} // 节点停服或启动失败清理结束后关闭。
+	steps     []step        // 按启动顺序保存仍由应用管理的组件。
+	services  []string      // 当前节点实际启用、尚未撤下的服务名称。
+	directory Directory     // 可选的节点级目录，只在所有组件启动成功后发布。
+	loss      error         // 身份失效触发的停服原因。
+	autoStop  chan error    // 向 Run 返回自动停服结果，排空超时时 done 仍需保持打开。
 
 	mu              sync.Mutex              // 保护启停状态，调用组件方法前释放。
 	busy            chan struct{}           // 当前启停操作完成时关闭，空闲时为 nil。
@@ -74,6 +78,8 @@ func (a *Application) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 	case <-a.done:
+	case err := <-a.autoStop:
+		return err
 	}
 	cleanup, cancel := a.cleanupContext(ctx)
 	defer cancel()
@@ -115,7 +121,15 @@ func (a *Application) Start(ctx context.Context) error {
 		a.mu.Unlock()
 		return fmt.Errorf("app: build: %w", err)
 	}
-	n, err := startSteps(ctx, a.steps)
+	// 先检查节点目录是否唯一，避免配置错误时向多个后端申请身份。
+	a.directory, err = a.nodeDirectory()
+	var n int
+	if err == nil {
+		n, err = startSteps(ctx, a.steps)
+	}
+	if err == nil && a.directory != nil {
+		err = a.publish(ctx, a.services)
+	}
 	a.mu.Lock()
 	a.cancelStart = nil
 	if err == nil {
@@ -123,6 +137,10 @@ func (a *Application) Start(ctx context.Context) error {
 	}
 	if err == nil {
 		a.phase = running
+		if a.directory != nil {
+			a.autoStop = make(chan error, 1)
+			go a.watchDirectory()
+		}
 		close(a.ready)
 		a.finish()
 		a.mu.Unlock()
@@ -138,6 +156,46 @@ func (a *Application) Start(ctx context.Context) error {
 	a.finishStop(stopErr)
 	a.mu.Unlock()
 	return errors.Join(err, stopErr)
+}
+
+func (a *Application) nodeDirectory() (Directory, error) {
+	var directory Directory
+	for _, s := range a.steps {
+		if d, ok := s.component.(Directory); ok && s.scope == a.node {
+			if directory != nil {
+				return nil, errors.New("app: multiple node directories")
+			}
+			directory = d
+		}
+	}
+	return directory, nil
+}
+
+func (a *Application) publish(ctx context.Context, names []string) error {
+	return (step{name: "directory"}).call(ctx, "PublishServices", func(ctx context.Context) error {
+		return a.directory.PublishServices(ctx, slices.Clone(names))
+	})
+}
+
+func (a *Application) watchDirectory() {
+	select {
+	case <-a.done:
+		return
+	case cause := <-a.directory.Lost():
+		if cause == nil {
+			return
+		}
+		a.mu.Lock()
+		a.loss = cause
+		a.mu.Unlock()
+		ctx, cancel := a.cleanupContext(context.Background())
+		defer cancel()
+		err := a.Stop(ctx)
+		if !errors.Is(err, cause) {
+			err = errors.Join(cause, err)
+		}
+		a.autoStop <- err
+	}
 }
 
 // Stop 取消进行中的启动，或排空并停止所有仍在运行的服务及节点组件。
@@ -160,18 +218,28 @@ func (a *Application) stop(ctx context.Context, name string) error {
 		return err
 	}
 
+	var withdraw error
+	if a.directory != nil {
+		if name == "" {
+			a.services = nil
+		} else {
+			a.services = slices.DeleteFunc(a.services, func(n string) bool { return n == name })
+		}
+		withdraw = a.publish(ctx, a.services)
+	}
 	// 等待超时保留组件和依赖，允许再次 Stop。排空开始后则尽量完成所有清理。
 	if err = target.Quiesce(ctx); err != nil {
 		a.mu.Lock()
 		a.finish()
 		a.mu.Unlock()
-		return err
+		return errors.Join(withdraw, err)
 	}
-	err = errors.Join(drainSteps(ctx, steps), stopSteps(ctx, steps), target.Close(), ctx.Err())
+	err = errors.Join(withdraw, drainSteps(ctx, steps), stopSteps(ctx, steps), target.Close(), ctx.Err())
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if target == a.node {
+		err = errors.Join(err, a.loss)
 		a.finishStop(err)
 	} else {
 		a.steps = slices.DeleteFunc(a.steps, func(s step) bool { return s.scope == target })

@@ -25,7 +25,9 @@ func run(ctx context.Context) error {
 }
 ```
 
-示例中的 `Server` 是业务自定义的组件。构造方法可直接接收 `app.Mode`。默认模式为 `app.Standalone`，也可指定 `app.Cluster` 并选择服务。集群通信尚未接入。
+示例中的 `Server` 是业务自定义的组件。构造方法可直接接收 `app.Mode`。默认模式为 `app.Standalone`，也可指定 `app.Cluster` 并选择服务。
+
+节点可接入一个 [Registry](../registry/README.md)。若根容器中有多个实现 `app.Directory` 的受管组件，应用会在第一个 `Init` 前拒绝启动。全部组件启动成功后才发布已启用的服务，发布失败会回滚。停止单个服务时先更新目录，整节点停服时先撤下所有服务，再排空和释放。
 
 - `Add` 可分批追加节点依赖，沿用 [DI 注册规则](../di/README.md#注册时怎么选)。模式由 Builder 自动提供，重复登记会报错。
 - `Build` 校验依赖、构造共享对象，成功后返回尚未启动的应用。决定放弃启动时调用 `a.Stop(ctx)` 释放资源，此时不会执行组件钩子。
@@ -120,6 +122,7 @@ type Drainer interface {
 - `Init` 失败由当前组件清理半成品。只要 `Init` 成功，应用就负责调用 `Stop`，包括当前组件的 `Start` 失败或启动被取消的情况。
 - 启动回滚跳过 `Drain`。清理过程中遇到错误或钩子 panic 会继续处理其他组件，最终合并错误。
 - `Stop` 在启动期间会请求取消启动。若等待在途注入或回调超时，组件和依赖仍保留，使用新的上下文再次停止即可。
+- 节点永久失去租约时，应用自动停服。若等待在途回调超时，`Run` 返回的错误同时包含失权原因和 `context.DeadlineExceeded`，回调结束后可再次调用 `Stop`。
 
 `StartTimeout`、`StopTimeout` 默认各 30 秒，在启动前设置。`Run` 停服、启动回滚和一次性清理使用独立的超时上下文。手动 `Stop` 与 `StopService` 使用传入的上下文。组件应主动响应取消，`Close()` 需自行限制阻塞时间。
 

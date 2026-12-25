@@ -2,7 +2,7 @@
 
 [应用启停实现](../../framework/app/README.md) · [Actor 工厂](actor-factory.md) · [单点与集群](deployment.md) · [比赛回放](replay.md)
 
-**以下为设计草案。** 当前已实现 DI、应用启停、[服务注册与选择](../../framework/app/README.md#注册和选择服务)、[启动参数与配置注入](../../framework/config/README.md)和[启动日志与业务日志](../../framework/logger/README.md)。`mote start` 命令入口、Actor 装配和业务准入仍在规划中。
+**以下为设计草案。** 节点和服务的启停、[发号与服务发现](../../framework/registry/README.md#启停和故障处理)已经实现。`mote start` 命令入口、Actor 装配和业务准入仍在规划中。各包用法见[已实现的组件](../../README.md#已实现的组件)。
 
 ## 一个进程，一个节点
 
@@ -56,7 +56,7 @@ mote start --mode cluster --services player,world
 | 交还归属 | 确认没有旧写入者后，按代次释放分片，停止对应续租并注销本次节点登记 | 归属目录、RPC、存储和日志 |
 | 释放基础设施 | 按资源依赖逆序关闭组件，汇总未完成任务与清理错误，最后刷出日志 | 超时或错误时保留基础日志作为兜底 |
 
-单点跳过注册中心、分片和 MQ 步骤。多节点同时排空时，内部 RPC 仍需接受收尾消息。Gateway 封闭会话入队后，未完成的可靠事件交由原消费者重投。先处理在途事件和会话交接，再关闭 Redis 与 MQ 连接。详见[玩家事件投递](deployment.md#玩家事件投递)。
+单点使用本地目录，跳过集群编号租约、集群分片和 MQ 步骤。多节点同时排空时，内部 RPC 仍需接受收尾消息。Gateway 封闭会话入队后，未完成的可靠事件交由原消费者重投。先处理在途事件和会话交接，再关闭 Redis 与 MQ 连接。详见[玩家事件投递](deployment.md#玩家事件投递)。
 
 ### 怎样判断 Actor 排空
 

@@ -2,7 +2,7 @@
 
 [服务端架构](architecture.md) · [运行模式](deployment.md) · [共享协议](../protocol.md)
 
-已实现的包见 [App](../../framework/app/README.md)、[DI](../../framework/di/README.md)、[Config](../../framework/config/README.md) 和 [Logger](../../framework/logger/README.md)。下图只列出包的职责和后续规划，包内文件以各自 README 为准。仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，游戏业务放在 `internal/`。单点和集群共用[同一启动入口](startup.md)。
+仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，游戏业务放在 `internal/`。单点和集群共用[同一启动入口](startup.md)。下图列出包的职责和后续规划，具体用法见[已实现的组件](../../README.md#已实现的组件)。
 
 ```text
 mote/
@@ -17,6 +17,8 @@ mote/
 │   ├── di/                          # 已实现，对象注册、构建、注入与释放
 │   ├── config/                      # 已实现，YAML 加载、按段注入与校验
 │   ├── logger/                      # 已实现，启动日志、异步批量写入、热更新与队列统计
+│   ├── uid/                         # 已实现，Snowflake 本地发号、解析与机器租约校验
+│   ├── registry/                    # 已实现，节点身份、编号租约、服务发布与发现
 │   ├── actor/                       # 运行时，不引用游戏业务包
 │   │   ├── actor.go                 # Actor、Ref、Context、生命周期
 │   │   ├── system.go                # 注册、激活、监督、卸载

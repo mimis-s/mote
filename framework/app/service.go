@@ -1,12 +1,20 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
 
 	"github.com/mimis-s/mote/framework/di"
 )
+
+// Directory 是节点可选的服务目录。发布完整的可用服务列表，空列表撤下本节点。
+// Lost 只在永久失去节点身份时报告错误，正常停服不发送。
+type Directory interface {
+	PublishServices(context.Context, []string) error
+	Lost() <-chan error
+}
 
 // Service 声明一组可以独立部署和停止的组件。
 // Name 应保持稳定。Register 只登记依赖，资源的创建和启停交给 DI 和应用。
@@ -28,7 +36,7 @@ func (b *Builder) WithServices(names ...string) *Builder {
 	return b
 }
 
-func (b *Builder) registerServices(node *di.Container) error {
+func (b *Builder) registerServices(a *Application) error {
 	if len(b.selected) == 0 && (b.mode == Cluster || b.selected != nil) {
 		return fmt.Errorf("app: service selection is empty")
 	}
@@ -68,9 +76,10 @@ func (b *Builder) registerServices(node *di.Container) error {
 		if !enabled[name] {
 			continue
 		}
-		if err := registerService(b.services[i], node.Service(name)); err != nil {
+		if err := registerService(b.services[i], a.node.Service(name)); err != nil {
 			return fmt.Errorf("app: register service %q: %w", name, err)
 		}
+		a.services = append(a.services, name)
 	}
 	return nil
 }

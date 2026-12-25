@@ -14,6 +14,8 @@
 
 每个节点可用 `--services` 选择一个或多个 Service 模块。下文按五种角色分组展示部署示例，具体启动参数与分组见[启服方案](startup.md)。配套阅读[服务端架构](architecture.md)和[服务端文件规划](layout.md)。
 
+**机器编号规划**　单点独占 0。需要共享数据的独立集群在 1～4095 内划分不重叠的闭区间。[注册中心](../../framework/registry/README.md) 通过 `registry.machine_id.min` 和 `registry.machine_id.max` 限制分配范围，并向 [UID](../../framework/uid/README.md#集群接入约定) 发布本地租约快照。集群通过 `registry.backend` 统一选择 Redis、Kubernetes API 或独立 etcd，切换后端须停服。可按需实现 `TimeWindowStore` 接入持久化时间窗口保护。
+
 ## 1. 对业务提供的接口
 
 | 接口草案 | 行为 |

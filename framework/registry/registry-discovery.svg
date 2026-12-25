@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1060" viewBox="0 0 1080 1060" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">Mote Registry 服务发现与续租隔离设计</title>
+  <desc id="desc">每个节点选择 Redis、Kubernetes API 或独立 etcd 中的一种。Registry 在后台同步目录并原子发布唯一的只读快照。Router 在本地选择实例，再发起 RPC。Kubernetes 的身份客户端与发现客户端使用独立的限流器，Watch 另设退避重连。</desc>
+  <defs>
+    <style>
+      text { font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; font-size:20px; fill:#193550 }
+      .title { font-size:32px; font-weight:700; fill:#fff }
+      .heading { font-size:24px; font-weight:700 }
+      .strong { font-weight:650 }
+      .sub { font-size:18px; fill:#49627b }
+      .mid { text-anchor:middle }
+      .light { fill:#d6e8ff }
+      .blue { fill:#205aa8 }
+      .teal { fill:#006c63 }
+      .ochre { fill:#924b16 }
+      .card { fill:#fff; stroke:#ceddec; stroke-width:1.6 }
+      .line,.flow,.read,.lease { fill:none; stroke-linejoin:round; stroke-linecap:round; stroke-width:2.6 }
+      .line,.flow { stroke:#4675ad }
+      .flow { marker-end:url(#blueArrow) }
+      .read { stroke:#117e70; marker-end:url(#greenArrow) }
+      .lease { stroke:#b06b28; marker-end:url(#goldArrow) }
+      .icon { stroke:currentColor; stroke-width:2.5; stroke-linecap:round; stroke-linejoin:round; fill:none }
+    </style>
+    <marker id="blueArrow" viewBox="0 0 12 12" markerWidth="12" markerHeight="12" refX="10" refY="6" markerUnits="userSpaceOnUse" orient="auto"><path fill="#4675ad" d="M0 0L12 6 0 12Z"/></marker>
+    <marker id="greenArrow" viewBox="0 0 12 12" markerWidth="12" markerHeight="12" refX="10" refY="6" markerUnits="userSpaceOnUse" orient="auto"><path fill="#117e70" d="M0 0L12 6 0 12Z"/></marker>
+    <marker id="goldArrow" viewBox="0 0 12 12" markerWidth="12" markerHeight="12" refX="10" refY="6" markerUnits="userSpaceOnUse" orient="auto"><path fill="#b06b28" d="M0 0L12 6 0 12Z"/></marker>
+    <linearGradient id="navy" x2="1" y2=".3"><stop stop-color="#102d52"/><stop offset="1" stop-color="#1c497e"/></linearGradient>
+  </defs>
+  <rect width="1080" height="1060" rx="22" fill="#f4f8fd"/>
+  <path d="M22 0H1058Q1080 0 1080 22V112H0V22Q0 0 22 0" fill="url(#navy)"/>
+  <text x="38" y="49" class="title">Registry 服务发现与续租隔离</text>
+  <text x="39" y="86" class="light">每个进程维护一份服务目录，所有 Router 共享读取</text>
+  <rect x="914" y="32" width="128" height="46" rx="23" fill="#284f7d" stroke="#94b3d9"/>
+  <text x="978" y="62" class="mid light strong">集群模式</text>
+
+  <text x="38" y="160" class="heading">集群后端</text>
+  <text x="166" y="159" class="sub">启动时通过 registry.backend 选择其中一种</text>
+  <g class="mid">
+    <rect x="38" y="184" width="316" height="144" rx="15" class="card"/>
+    <g transform="translate(112 207)" class="icon" color="#b7583e"><path d="M0 8L18 0 36 8 18 16Z M0 16L18 24 36 16 M0 24L18 32 36 24"/></g>
+    <text x="215" y="232" class="heading">Redis</text>
+    <text x="196" y="273" class="blue strong">Pub/Sub 通知</text>
+    <text x="196" y="306" class="sub">合并刷新 · 每 5 秒全量校准</text>
+
+    <rect x="382" y="184" width="316" height="144" rx="15" class="card"/>
+    <g transform="translate(418 206)" class="icon" color="#2966b3"><path d="M18 0L34 9V27L18 36 2 27V9Z M18 7V29 M8 12L28 24 M8 24L28 12"/><circle cx="18" cy="18" r="6" style="fill:#fff"/></g>
+    <text x="571" y="232" class="heading">Kubernetes API</text>
+    <text x="540" y="273" class="blue strong">List + Watch</text>
+    <text x="540" y="306" class="sub">监听 Lease · 本地剔除过期节点</text>
+
+    <rect x="726" y="184" width="316" height="144" rx="15" class="card"/>
+    <g transform="translate(791 206)" class="icon" color="#167b71"><path d="M18 5L4 30H32Z"/><circle cx="18" cy="5" r="5" style="fill:white"/><circle cx="4" cy="30" r="5" style="fill:white"/><circle cx="32" cy="30" r="5" style="fill:white"/></g>
+    <text x="922" y="232" class="heading">独立 etcd</text>
+    <text x="884" y="273" class="blue strong">Get + Watch</text>
+    <text x="884" y="306" class="sub">从修订号 R + 1 开始追踪变更</text>
+  </g>
+
+  <path d="M196 329V352H884V329" class="line"/>
+  <path d="M540 329V380" class="flow"/>
+  <circle cx="540" cy="352" r="5" fill="#4675ad"/>
+  <rect x="38" y="384" width="1004" height="108" rx="16" fill="#e6efff" stroke="#bdd0ee" stroke-width="1.6"/>
+  <text x="66" y="428" class="heading blue">Registry 后台同步</text>
+  <text x="66" y="462" class="sub">串行处理目录变更</text>
+  <path d="M326 405V471" stroke="#a5bfdf" stroke-width="1.6"/>
+  <g class="mid">
+    <text x="438" y="430" class="strong">合并变更</text>
+    <text x="438" y="461" class="sub">校验实例与代次</text>
+    <path d="M532 437H575" class="flow"/>
+    <text x="681" y="430" class="strong">更新索引</text>
+    <text x="681" y="461" class="sub">过滤撤下和过期节点</text>
+    <path d="M789 437H830" class="flow"/>
+    <text x="929" y="430" class="strong">原子发布</text>
+    <text x="929" y="461" class="sub">整份替换</text>
+  </g>
+
+  <path d="M225 493V550" class="flow"/>
+  <text x="244" y="528" class="sub blue">路由信息变化时更新</text>
+  <rect x="38" y="555" width="375" height="151" rx="16" fill="#e2f5ef" stroke="#8dcdbd" stroke-width="1.8"/>
+  <text x="62" y="596" class="heading teal">Registry 只读快照</text>
+  <text x="62" y="637" class="teal">按服务名查候选节点</text>
+  <text x="62" y="673" class="teal">按 MachineID 查实例身份与地址</text>
+  <path d="M415 630H531" class="read"/>
+  <text x="473" y="610" class="mid sub teal">本地读取</text>
+  <rect x="535" y="555" width="220" height="151" rx="16" class="card"/>
+  <text x="645" y="596" class="mid heading">Router</text>
+  <text x="645" y="637" class="mid">选择目标实例</text>
+  <text x="645" y="673" class="mid sub">不复制服务目录</text>
+  <path d="M757 630H855" class="read"/>
+  <text x="806" y="610" class="mid sub teal">RPC</text>
+  <rect x="859" y="555" width="183" height="151" rx="16" class="card"/>
+  <text x="950" y="596" class="mid heading">目标节点</text>
+  <text x="950" y="637" class="mid">校验身份</text>
+  <text x="950" y="673" class="mid sub">投递到 Actor</text>
+
+  <path d="M38 740H1042" stroke="#c8daec" stroke-width="2"/>
+  <text x="38" y="785" class="heading">Kubernetes 请求隔离</text>
+  <text x="331" y="784" class="sub">两个客户端各自限流，共用同一个 API Server</text>
+  <g class="mid">
+    <rect x="38" y="810" width="231" height="80" rx="13" fill="#fff4e4" stroke="#e6c391"/>
+    <text x="154" y="857" class="strong ochre">身份与续租协程</text>
+    <path d="M271 850H331" class="lease"/>
+    <rect x="335" y="810" width="332" height="80" rx="13" class="card"/>
+    <text x="501" y="844" class="strong ochre">身份客户端 · 限流器 A</text>
+    <text x="501" y="873" class="sub">申请、续租、发布、释放</text>
+    <path d="M669 850H764" class="lease"/>
+    <rect x="38" y="909" width="231" height="80" rx="13" fill="#e6efff" stroke="#bdd0ee"/>
+    <text x="154" y="956" class="strong blue">目录同步协程</text>
+    <path d="M271 949H331" class="flow"/>
+    <rect x="335" y="909" width="332" height="80" rx="13" class="card"/>
+    <text x="501" y="943" class="strong blue">发现客户端 · 限流器 B</text>
+    <text x="501" y="972" class="sub">List 限流 · Watch 退避重连</text>
+    <path d="M669 949H764" class="flow"/>
+    <rect x="768" y="810" width="274" height="179" rx="14" fill="#fff" stroke="#c9d9eb" stroke-width="1.6"/>
+    <text x="905" y="863" class="heading">API Server</text>
+    <text x="905" y="906" class="blue strong">Lease</text>
+    <text x="905" y="949" class="sub">目录故障不撤销发号权</text>
+  </g>
+  <text x="38" y="1033" class="sub">UID 只依据本机有效租约发号。服务目录超过可用期限后，Router 停止选择新目标。</text>
+</svg>

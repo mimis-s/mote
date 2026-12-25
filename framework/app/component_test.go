@@ -58,6 +58,70 @@ func supplyProbe(p *probe) factory[*probe] {
 	return func() (*probe, error) { return p, nil }
 }
 
+type testDirectory struct {
+	*probe            // 记录目录组件的启停顺序。
+	lost   chan error // 模拟节点永久失去租约。
+}
+
+func (d *testDirectory) PublishServices(context.Context, []string) error { return nil }
+func (d *testDirectory) Lost() <-chan error                              { return d.lost }
+
+func TestDuplicateDirectoryRejectedBeforeInit(t *testing.T) {
+	type another struct{ *testDirectory }
+	var events []string
+	node := di.NewNode()
+	newDirectory := func() *testDirectory { return &testDirectory{probe: &probe{events: &events}} }
+	register(t, node,
+		di.SingleProvide(factory[*testDirectory](func() (*testDirectory, error) { return newDirectory(), nil })),
+		di.SingleProvide(factory[*another](func() (*another, error) { return &another{newDirectory()}, nil })),
+	)
+	if err := app.New(node).Start(context.Background()); err == nil || len(events) != 0 {
+		t.Fatalf("重复目录应在初始化前失败，得到 %v，事件 %v", err, events)
+	}
+}
+
+func TestRunReturnsOnLeaseLossDuringUse(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	node := di.NewNode()
+	d := &testDirectory{probe: &probe{}, lost: make(chan error, 1)}
+	register(t, node,
+		di.SingleProvide(factory[*testDirectory](func() (*testDirectory, error) { return d, nil })),
+		di.TransientProvide(factory[*probe](func() (*probe, error) { return &probe{}, nil })),
+	)
+	a := app.New(node)
+	a.StopTimeout = 30 * time.Millisecond
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	select {
+	case <-a.Ready():
+	case err := <-done:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	lost := errors.New("租约失效")
+	// 在途回调阻止容器关闭，Run 仍应在自动停服超时后返回。
+	err := di.Use(ctx, node, func(*probe) error {
+		d.lost <- lost
+		select {
+		case err := <-done:
+			if !errors.Is(err, lost) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("停服原因不完整 %v", err)
+			}
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Stop(ctx); !errors.Is(err, lost) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("回调结束后重试停服失败 %v", err)
+	}
+}
+
 func checkEvents(t *testing.T, got []string, want ...string) {
 	t.Helper()
 	if !reflect.DeepEqual(got, want) {

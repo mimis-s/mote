@@ -55,13 +55,13 @@ func (b *Builder) Build() (*Application, error) {
 	if err := node.Add(b.providers...); err != nil {
 		return nil, err
 	}
-	if err := b.registerServices(node); err != nil {
+	a := New(node)
+	if err := b.registerServices(a); err != nil {
 		return nil, err
 	}
 	if err := node.Build(); err != nil {
 		return nil, fmt.Errorf("app: build: %w", err)
 	}
-	a := New(node)
 	a.phase = built
 	return a, nil
 }

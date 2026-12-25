@@ -1,6 +1,6 @@
 # Mote
 
-Go MMO 服务端框架。当前已实现 [DI 容器](framework/di/README.md)、[节点构建和应用启停](framework/app/README.md)、[服务注册和选择](framework/app/README.md#注册和选择服务)、[配置热更新](framework/config/README.md)和[结构化日志](framework/logger/README.md)。Actor、MongoDB、网络、集群通信和 Phaser 客户端仍在设计中。
+Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、UID 发号和服务发现。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。Actor、MongoDB、网关、RPC、MQ 和 Phaser 客户端仍在设计中。
 
 ## 服务端分层架构
 
@@ -22,21 +22,31 @@ sequenceDiagram
     App->>DI: Attach 接管组件
     DI-->>App: 按依赖顺序交接
     App->>C: 逐个 Init、Start
+    opt 已登记 Registry
+        App->>C: 发布当前节点实际启用的服务
+    end
     Note over DI,C: ② 就绪 · Ready 通道关闭，业务可以开始工作
     Note over DI,C: ③ 停服 · 取消运行上下文
+    opt 已登记 Registry
+        App->>C: 撤下服务地址，保留租约直至排空
+    end
     App->>DI: Quiesce 等待注入和回调
     App->>C: 逆序 Drain，等待排空
     App->>C: 逆序 Stop，停止组件
     App->>DI: Close 释放剩余资源
 ```
 
+## 已实现的组件
+
 | 想了解什么 | 从哪里开始 |
 | --- | --- |
 | 如何注册、注入和获取对象 | [DI 关系图、示例与接口选择](framework/di/README.md) |
-| 如何启动、回滚或单独关闭服务 | [App 组件契约与执行顺序](framework/app/README.md) |
+| 如何启动、回滚或单独关闭服务 | [App 组件契约与执行顺序](framework/app/README.md) · [注册和选择服务](framework/app/README.md#注册和选择服务) |
 | 公共配置在哪里注册，如何验证热更新 | [配置继承与覆盖](framework/config/README.md#配置放在哪一层) · [可运行示例](framework/config/README.md#运行示例) |
 | 如何记录启动错误和在线调整日志级别 | [Logger 运行示例](framework/logger/README.md#运行示例) |
 | 如何查看日志积压和分级丢弃 | [Grafana 示意图和 PromQL](framework/logger/README.md#grafana-监控与-promql) |
+| 如何生成业务 ID、划分机器编号范围 | [UID 单点接入与集群授权](framework/uid/README.md) |
+| 如何发布节点、查询服务和管理 MachineID 租约 | [Registry 接入与架构图](framework/registry/README.md) · [三种后端压测](framework/registry/README.md#三种后端压测) |
 | 为什么这样设计 | [服务端设计问答](docs/server/summary.md) |
 
 使用 Go 1.22 或更高版本，在仓库根目录运行 `go test ./...`。并发检查用 `go test -race ./...`。
