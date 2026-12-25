@@ -20,6 +20,8 @@ type Config struct {
 	Level slog.Level `yaml:"level"`
 	// Format 指定输出格式，留空时单点使用 text，集群使用 json。
 	Format string `yaml:"format"`
+	// File 在原有输出之外追加文件日志，未配置路径时关闭。
+	File FileConfig `yaml:"file"`
 	// Async 控制是否异步写入。nil 表示单点同步、集群异步，修改后需重启。
 	Async *bool `yaml:"async"`
 	// QueueSize 指定异步队列最多容纳的日志条数，0 表示 24576 条，修改后需重启。
@@ -44,7 +46,8 @@ func (c Config) Validate() error {
 	}
 	switch c.Format {
 	case "", "text", "json":
-		return nil
+		_, err := c.File.policy()
+		return err
 	default:
 		return fmt.Errorf("logger: unsupported format %q", c.Format)
 	}
@@ -89,21 +92,32 @@ func (l *Logger) init(mode app.Mode, cfg *config.Live[Config], w io.Writer) erro
 		return errors.New("logger: configuration and writer are required")
 	}
 	out := &output{writer: w, stderr: os.Stderr, done: make(chan struct{})}
-	// 先订阅再读取。初始化和并发回调都在锁内取最新值，避免旧版本覆盖新版本。
+	// 先订阅再读取。队列和初始文件就绪前，回调不能切换写入目标。
 	var mu sync.Mutex
-	apply := func() {
+	mu.Lock()
+	defer mu.Unlock()
+	cancel := cfg.OnChange(func(_, _ *Config) {
 		mu.Lock()
 		defer mu.Unlock()
-		if next := cfg.Get(); next != nil {
-			out.current.Store(next)
+		next := cfg.Get()
+		if next == nil || out.closed.Load() {
+			return
 		}
-	}
-	cancel := cfg.OnChange(func(_, _ *Config) { apply() })
-	apply()
-	initial := out.current.Load()
+		if prev := out.current.Load(); prev != nil && prev.File != next.File {
+			out.reloadFile(next.File)
+		}
+		out.current.Store(next)
+	})
+	initial := cfg.Get()
 	if initial == nil {
 		cancel()
 		return errors.New("logger: configuration is closed")
+	}
+	out.current.Store(initial)
+	if err := out.configureFile(initial.File); err != nil {
+		cancel()
+		out.closed.Store(true)
+		return err
 	}
 	// 输出模式和环形队列容量在构建时确定。其余选项在运行时读取。
 	async := mode == app.Cluster

@@ -107,7 +107,7 @@ func TestModeAndLiveChanges(t *testing.T) {
 	buf.Reset()
 	child.Info("忽略")
 	child.Warn("警告")
-	if strings.Count(buf.String(), "\n") != 1 || !strings.Contains(buf.String(), "  WARN   player        警告  ") {
+	if strings.Count(buf.String(), "\n") != 1 || !strings.Contains(buf.String(), "  WARN   player        mode=standalone  Token=[REDACTED]  警告\n") {
 		t.Fatalf("恢复默认格式后输出有误 %q", buf.String())
 	}
 }
@@ -230,7 +230,7 @@ func TestConcurrentLoggingAndReload(t *testing.T) {
 		t.Fatalf("实际行数为 %d", len(lines))
 	}
 	for _, line := range lines {
-		if !json.Valid([]byte(line)) && !strings.Contains(line, "  INFO   -             请求  mode=cluster  worker=") {
+		if !json.Valid([]byte(line)) && !(strings.Contains(line, "  INFO   -             mode=cluster  worker=") && strings.Contains(line, "  请求  n=")) {
 			t.Fatalf("并发写入的记录不完整 %q", line)
 		}
 	}
@@ -568,16 +568,16 @@ func TestTextColumns(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(log.With("service", "player"), slog.LevelInfo, "玩家登录", slog.Int("player_id", 10001))
+	write(log.With("service", "player").With("player_id", 10001), slog.LevelInfo, "玩家登录", slog.Int("session_id", 42))
 	write(log.Logger, slog.LevelDebug, "连接建立", slog.String("service", "gateway"))
 	write(log.With("service", "战斗"), slog.LevelWarn, "比赛超时")
 	write(log.Logger, slog.LevelError, "启动失败")
 	write(log.With("service", "very-long-service"), slog.LevelInfo, "启动")
-	want := "14:32:08.125  INFO   player        玩家登录  mode=standalone  player_id=10001\n" +
-		"14:32:08.125  DEBUG  gateway       连接建立  mode=standalone\n" +
-		"14:32:08.125  WARN   战斗          比赛超时  mode=standalone\n" +
-		"14:32:08.125  ERROR  -             启动失败  mode=standalone\n" +
-		"14:32:08.125  INFO   very-long-service  启动  mode=standalone\n"
+	want := "14:32:08.125  INFO   player        mode=standalone  player_id=10001  玩家登录  session_id=42\n" +
+		"14:32:08.125  DEBUG  gateway       mode=standalone  连接建立\n" +
+		"14:32:08.125  WARN   战斗          mode=standalone  比赛超时\n" +
+		"14:32:08.125  ERROR  -             mode=standalone  启动失败\n" +
+		"14:32:08.125  INFO   very-long-service  mode=standalone  启动\n"
 	if buf.String() != want {
 		t.Fatalf("列格式不符，得到\n%s期望\n%s", buf.String(), want)
 	}
@@ -592,7 +592,7 @@ func TestGroupSnapshotAndFormatSwitch(t *testing.T) {
 	items[0] = 8
 	child := parent.WithGroup("player").WithGroup("bag")
 	child.Info("背包", slog.Group("", "id", 13), slog.Group("auth", "Token", "private"))
-	if !strings.Contains(buf.String(), "request.items=[7]  request.seq=1  request.player.bag.id=13  request.player.bag.auth.Token=[REDACTED]") {
+	if !strings.Contains(buf.String(), "request.items=[7]  request.seq=1  背包  request.player.bag.id=13  request.player.bag.auth.Token=[REDACTED]") {
 		t.Fatalf("文本分组错误 %q", buf.String())
 	}
 	if err := reload("logger: {format: json}"); err != nil {
@@ -644,5 +644,182 @@ func TestSingleLineAndJSONValues(t *testing.T) {
 		record["error"] != "失败\n重试" || record["duration"] != float64(2000000) ||
 		record["invalid"] != "�" || !strings.Contains(buf.String(), "!ERROR:") {
 		t.Fatalf("JSON 字段错误 %q", buf.String())
+	}
+}
+
+func TestFileReloadWhileBacklogged(t *testing.T) {
+	dir := filepath.ToSlash(t.TempDir())
+	first, second := dir+"/a/game.log", dir+"/b/game.log"
+	settingsFor := func(path string) string {
+		return "logger: {async: true, file: {path: '" + path + "', max_age: 7d, max_size: 100, max_backups: 3}}"
+	}
+	out := &blockedSink{entered: make(chan struct{}), release: make(chan struct{})}
+	log, reload := newLog(t, app.Cluster, out, settingsFor(first))
+	unblock := sync.OnceFunc(func() { close(out.release) })
+	defer unblock()
+	player := log.With("service", "player")
+	player.Info("第一条")
+	select {
+	case <-out.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("首批写入没有启动")
+	}
+	player.Info("已排队")
+	if err := reload(settingsFor(second)); err != nil {
+		t.Fatal(err)
+	}
+	player.Info("新路径", "token", "private")
+	if err := reload("logger: {}"); err != nil {
+		t.Fatal(err)
+	}
+	player.Info("仅主输出")
+	unblock()
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(out.buf.String(), "\n")
+	if len(lines) != 5 || strings.Contains(out.buf.String(), "private") {
+		t.Fatalf("主输出异常 %q", out.buf.String())
+	}
+	for path, want := range map[string]string{first: lines[0] + lines[1], second: lines[2]} {
+		b, err := os.ReadFile(path)
+		if err != nil || string(b) != want {
+			t.Fatalf("热更切换边界错误 %s, %v, %s", path, err, b)
+		}
+	}
+	if s := log.Stats(); s.FileWritten != 3 || s.Written != 4 || s.FileErrors != 0 {
+		t.Fatalf("文件统计有误 %+v", s)
+	}
+}
+
+func TestFileLiveOptions(t *testing.T) {
+	dir := filepath.ToSlash(t.TempDir())
+	path := dir + "/node.log"
+	var out bytes.Buffer
+	log, reload := newLog(t, app.Standalone, &out, "logger: {}")
+	log.Info("启用前")
+	options := "logger:\n  file:\n    path: '" + path + "'\n"
+	if err := reload(options + "    max_age: 7\n    max_size: 2MB"); err != nil {
+		t.Fatal(err)
+	}
+	log.Info("开始写入", "payload", strings.Repeat("a", 1100))
+	for _, invalid := range []string{"max_age: -1", "max_age: 300000d", "max_size: -1", "max_backups: -1", "max_size: abc", "max_ages: 3"} {
+		if err := reload(options + "    " + invalid); err == nil {
+			t.Fatalf("无效配置未被拒绝 %q", invalid)
+		}
+	}
+	if err := reload("logger: {file: {path: 'invalid_{day}.log'}}"); err == nil {
+		t.Fatal("应拒绝未知占位符")
+	}
+	log.Info("原配置仍生效")
+	if err := reload(options + "    max_size: 1KB\n    max_age: 24h\n    compress: true\n    max_backups: 2"); err != nil {
+		t.Fatal(err)
+	}
+	log.Info("新批次")
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(b), "新批次") || strings.Contains(string(b), "原配置仍生效") {
+		t.Fatalf("轮转后内容错误 %v %s", err, b)
+	}
+	if _, err := os.Stat(dir + "/node_0001.log.gz"); err != nil {
+		t.Fatal(err)
+	}
+	if s := log.Stats(); s.FileWritten != 3 || s.Written != 4 || s.FileErrors != 0 {
+		t.Fatalf("同步热更统计有误 %+v", s)
+	}
+}
+
+func TestFileUnavailablePathKeepsPrevious(t *testing.T) {
+	dir := filepath.ToSlash(t.TempDir())
+	path := dir + "/active.log"
+	var buf bytes.Buffer
+	log, reload := newLog(t, app.Standalone, &buf, "logger: {file: {path: '"+path+"'}}")
+	log.Info("之前")
+	if err := reload("logger: {file: {path: '" + path + "/bad.log'}}"); err != nil {
+		t.Fatal(err)
+	}
+	log.Info("之后")
+	if err := log.Close(); err == nil {
+		t.Fatal("应返回文件切换错误")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(b, buf.Bytes()) || log.Stats().FileErrors != 1 {
+		t.Fatalf("文件不可用时应保留原输出 %v %s", err, b)
+	}
+}
+
+func TestConcurrentFileReload(t *testing.T) {
+	dir := filepath.ToSlash(t.TempDir())
+	conf := func(name string) string {
+		return "logger: {file: {path: '" + dir + "/" + name + ".log'}}"
+	}
+	var out bytes.Buffer
+	log, reload := newLog(t, app.Cluster, &out, conf("first"))
+	const rounds = 12
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			child := log.With("worker", i)
+			for n := range 300 {
+				child.Info("玩家进入", "n", n)
+			}
+		}()
+	}
+	for i := range rounds {
+		name := "first"
+		if i%2 == 0 {
+			name = "second"
+		}
+		if err := reload(conf(name)); err != nil {
+			t.Error(err)
+		}
+		log.Info("切换路径", "round", i)
+	}
+	wg.Wait()
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	counts := make(map[string]int)
+	for _, name := range []string{"first", "second"} {
+		b, err := os.ReadFile(dir + "/" + name + ".log")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+			counts[line]++
+		}
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
+		counts[line]--
+	}
+	for line, n := range counts {
+		if n != 0 {
+			t.Fatalf("文件和主输出不一致，差值 %d，日志 %s", n, line)
+		}
+	}
+	if s := log.Stats(); s.Written != 1200+rounds || s.FileWritten != s.Written || s.FileErrors != 0 {
+		t.Fatalf("并发热更统计错误 %+v", s)
+	}
+}
+
+func TestFileStartupError(t *testing.T) {
+	path := filepath.ToSlash(filepath.Join(t.TempDir(), "invalid.log"))
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := settings(t, "logger: {file: {path: '"+path+"'}}")
+	live, err := config.Section[logger.Config]("logger").Constructor(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	log, err := (logger.Factory{Writer: io.Discard}).Constructor(app.Cluster, live)
+	if err == nil {
+		_ = log.Close()
+		t.Fatal("初始路径为目录时不应启动 Logger")
 	}
 }

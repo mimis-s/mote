@@ -17,22 +17,26 @@ builder.Add(
 | 单点运行 | 标准输出 | 同步 | 文本，包含 `mode=standalone` |
 | 集群运行 | 标准输出 | 异步 | 每行一条 JSON，包含 `"mode":"cluster"` |
 
+两种模式都可配置[日志文件](#日志文件)。启用后，控制台和文件同时输出，历史文件默认保留 7 天。
+
 ## 输出样式
 
 ```go
-player := root.With("service", "player")
-player.Info("玩家登录", "player_id", 10001)
-player.Warn("背包已满", "player_id", 10001)
-root.With("service", "gateway").Error("连接断开", "session_id", 42)
+player := root.With("service", "player").With("player_id", 10001)
+player.Info("玩家登录")
+player.Warn("背包已满", "item_id", 42)
+root.With("service", "gateway", "session_id", 42).Error("连接断开")
 ```
 
 单点默认使用 `text`。时间精确到毫秒，级别和服务名分别至少占 5 和 12 个显示格，用空格对齐。无服务名时显示 `-`，长名称完整保留。换行和制表符会转义，保证一条记录占一行。
 
 ```text
-14:32:08.125  INFO   player        玩家登录  mode=standalone  player_id=10001
-14:32:08.131  WARN   player        背包已满  mode=standalone  player_id=10001
-14:32:09.002  ERROR  gateway       连接断开  mode=standalone  session_id=42
+14:32:08.125  INFO   player        mode=standalone  player_id=10001  玩家登录
+14:32:08.131  WARN   player        mode=standalone  player_id=10001  背包已满  item_id=42
+14:32:09.002  ERROR  gateway       mode=standalone  session_id=42  连接断开
 ```
+
+`With` 绑定的固定字段按绑定顺序显示在消息正文前。单次调用传入的字段显示在正文后。顶层的字符串字段 `service` 单独占一列。
 
 **终端颜色**　支持 ANSI 的终端默认按级别为整行文本上色，覆盖时间、级别、服务名、消息和全部字段。DEBUG 青色、INFO 绿色、WARN 黄色、ERROR 红色。换行前恢复默认颜色。启动日志遵循同一规则，无需配置。
 
@@ -143,11 +147,42 @@ go run main.go --config local.yaml --mode cluster --services player
 
 ## 验证热更新
 
-1. 单点启动后，确认终端显示 `玩家存储已启动`，服务列是 `player`，消息后带有 `component=store`。
+1. 单点启动后，确认终端显示 `玩家存储已启动`，服务列是 `player`，消息前带有 `component=store`。
 2. 保持进程运行，将文件改成 `logger: {level: debug, format: json}`，保存后等待 5 秒。
 3. 按回车停服。应看到一条 DEBUG 和一条 INFO 的 JSON 日志，原先通过 `With` 绑定的字段仍然存在。
 
 `level` 支持 `debug`、`info`、`warn`、`error`，默认 `info`。`format` 支持 `text` 和 `json`，省略时由节点模式决定。只使用默认值时保留 `logger: {}`。非法配置会让首次构建失败，热更时则保留上次有效值。
+
+## 日志文件
+
+只需设置 `logger.file.path` 即可同时保留原输出和文件副本。文件与主输出使用相同的级别、格式、脱敏规则和写入顺序，文件不带终端颜色。启动阶段的 `Bootstrap()` 仍只写标准错误。
+
+```yaml
+logger:
+  level: info
+  file:
+    path: "./logs/game_{yyyy}-{MM}-{dd}.log"
+    max_size: 100MB
+    max_age: 7d
+    max_backups: 0
+    compress: true
+```
+
+| 字段 | 默认值 | 规则 |
+| --- | --- | --- |
+| `path` | 空 | 为空或移除 `file` 时关闭文件输出。相对路径以进程工作目录为准，自动创建目录。 |
+| `max_size` | `100MB` | 可写 `KB`、`MB`、`GB`，按 1024 进制换算，纯整数按 MiB 解析。填 0 恢复默认值。 |
+| `max_age` | `7d` | 历史日志默认保留 168 小时。支持整数天数、`7d`、`24h` 等，填 0 恢复默认值。 |
+| `max_backups` | `0` | 正数限制同一模板的历史文件总数，超出后先删最旧的文件，可能早于保留期限。0 不限制数量。 |
+| `compress` | `false` | 开启后后台压缩历史文件，关闭后已有的压缩包保持原状。 |
+
+**轮转**　文件名必须以 `.log` 结尾。文件名可以使用 `{yyyy}`、`{yy}`、`{MM}`、`{dd}`、`{HH}`、`{mm}`，目录使用固定路径。按写入时的本地时间展开模板，缓存到分钟，跨日期后在下一批写入时切换。按大小轮转时，`game_2026-12-22.log` 会归档为 `game_2026-12-22_0001.log`，开启压缩后再加 `.gz`。进程重启后追加写入，并跳过已存在的备份序号。超大单条日志独占一个文件，允许超过大小阈值。
+
+**清理与压缩**　启用、热更和轮转时通知后台维护协程，空闲时也每小时检查一次。按最后修改时间清理历史文件，排除当前写入文件、子目录和符号链接。压缩时先写同目录临时文件，回读校验通过后保留原修改时间并发布压缩包，最后删除源文件。压缩失败保留源文件。
+
+**热更新**　以上五个字段均可热更。异步模式按入队顺序切换路径，变更前已入队的记录先写完旧文件，后续记录写新文件。移除路径后仅保留主输出，旧目录不再自动维护。每个实例应使用独立目录或互不重叠的文件名模板，匹配模板的历史文件都会纳入清理范围。
+
+**故障与停服**　启动时无法打开文件会返回构造错误。热更时格式校验失败会拒绝新配置。若新路径通过校验但实际打开失败，Logger 继续写旧文件，记录错误并在关闭时返回。文件错误不阻断主输出。文件写入和轮转复用当前写入流程，慢盘仍可能拖慢同步调用或异步队列消费。关闭时等待队列排空、文件关闭和后台维护完成，受 `shutdown_timeout` 限制。
 
 ## 异步写入
 
@@ -205,6 +240,8 @@ logger:
 | `QueueCapacity` | `mote_logger_queue_capacity` | Gauge，队列总容量 |
 | `HighWatermark` | `mote_logger_queue_high_watermark` | Gauge，实例启动以来的最大积压 |
 | `Written` | `mote_logger_written_total` | Counter，主输出成功写入的条数 |
+| `FileWritten` | `mote_logger_file_written_total` | Counter，文件副本完整写入的批次所含条数 |
+| `FileErrors` | `mote_logger_file_errors_total` | Counter，文件打开、写入、轮转、维护和关闭错误次数 |
 | `Batches` | `mote_logger_batches_total` | Counter，主输出成功写入的批次数 |
 | `DroppedDebug`、`DroppedInfo`、`DroppedWarn`、`DroppedError` | `mote_logger_dropped_total` | Counter，按 `level` 区分容量不足丢弃的条数，取值为 `debug`、`info`、`warn`、`error`，不含级别过滤 |
 | `WriteErrors` | `mote_logger_write_errors_total` | Counter，主输出、应急输出和刷新失败的次数 |
@@ -289,7 +326,7 @@ sum by (namespace, pod) (increase(mote_logger_write_errors_total[5m]))
 
 - **分散投递**　每毫秒向不同玩家投递 100 条消息。
 - **集中投递**　每 200 ms 向每名玩家投递两条消息。1 万玩家每波 2 万条，2 万玩家每波 4 万条。
-- **运行环境**　Windows amd64，Go 1.26.1，`GOMAXPROCS=16`。使用集群异步 JSON，写入临时文件，不调用 `fsync`。
+- **运行环境**　Windows amd64，Go 1.26.1，`GOMAXPROCS=16`。使用集群异步 JSON，主输出写入临时文件，不调用 `fsync`。本节未启用文件副本。
 
 三组配置在同一版自研 Handler 上轮换执行，每组每个场景 6 轮，每轮 2 秒。旧配置使用 8192 条队列、固定 256 条批次。扩容组使用 24576 条队列、固定 1024 条批次。默认组在扩容基础上开启自适应。每轮停服排空后核对文件行数和 `Stats()`，确保写入与丢弃条数之和等于尝试记录的条数。
 
@@ -331,6 +368,48 @@ sum by (namespace, pod) (increase(mote_logger_write_errors_total[5m]))
 
 </details>
 
+### 文件双写与轮转压测
+
+**1 万玩家逐条记录 INFO 时，三种写入方式均未观察到丢弃。** 2 万玩家集中投递时，默认双写的丢弃率高于单写。若需要压缩归档，建议先用实际日志量验证轮转频率。
+
+沿用上面的玩家邮箱、运行环境和统计口径，使用默认自适应批次。单写仅将主输出写入临时文件，双写通过 `file.path` 再写一份独立文件。每种组合运行 6 轮，表中每格为**消息 P99（ms）/ 日志丢弃率**。
+
+| 玩家与投递方式 | 每轮时长 | 仅主输出 | 默认双写（100 MiB） | 双写并压缩归档 | 压缩组轮转阈值 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 万分散 | 2 秒 | 0.0773 / 0% | 0.0843 / 0% | 0.0926 / 0% | 8 MiB |
+| 1 万集中 | 2 秒 | 6.8567 / 0% | 7.5379 / 0% | 6.8234 / 0% | 8 MiB |
+| 2 万集中 | 2 秒 | 12.7993 / 0.2006% | 15.9295 / 0.8053% | 12.9898 / 5.0658% | 8 MiB |
+| 2 万集中 | 4 秒 | 14.6331 / 0.6369% | 14.7129 / 1.1640% | 13.4715 / 1.2472% | 100 MiB |
+
+2 秒组默认双写未触发轮转，压缩组将阈值降至 8 MiB 以触发频繁轮转，两组差异同时受轮转频率和 Gzip 压缩影响。4 秒组统一使用 100 MiB 阈值，两种双写方式每轮均轮转一次。
+
+共 72 轮，尝试记录 28,800,000 条日志。双写组将归档解压后连同当前文件一起校验，18,943,360 行日志与主输出逐字节一致。主输出错误、文件错误和应急输出均为 0。
+
+### 256 KiB 文件缓冲对照
+
+**保留 Worker 直接批量写入。** 额外缓冲能减少小批次写文件的耗时，但在模拟玩家邮箱中，消息 P99 和日志丢弃率没有稳定改善。
+
+Worker 已将多条日志合并为一批。实验组仅在文件副本上增加 256 KiB 的 `bufio.Writer`，在队列空闲、忙时每隔 50 ms、文件切换及关闭时刷新。两组交替运行，与上节的双写压测分开执行，仅比较同一轮实验内的两种写法。
+
+**固定数据重放**　按原始批次和刷新位置重放相同日志，仅计文件副本的写入和刷新耗时。每组预热后运行 8 轮，取中位数。
+
+| 数据来源 | 数据量 | 直接批量写 | 增加缓冲 | 底层 `Write` 次数（直接 → 缓冲） |
+| --- | ---: | ---: | ---: | ---: |
+| 1 万分散 | 32.66 MiB | 49.689 ms | 26.485 ms | 6,856 → 1,746 |
+| 1 万集中 | 32.66 MiB | 14.075 ms | 14.228 ms | 214 → 147 |
+| 2 万集中 | 63.17 MiB | 29.285 ms | 27.755 ms | 385 → 260 |
+
+**模拟玩家邮箱**　两组均开启双写，轮转阈值为 100 MiB，关闭压缩。每种组合运行 6 轮，2 秒组未轮转，4 秒组每轮轮转一次。
+
+| 玩家与投递方式 | 每轮时长 | 直接写 P99（ms） | 缓冲写 P99（ms） | 直接写丢弃率 | 缓冲写丢弃率 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 万分散 | 2 秒 | 0.0792 | 0.0832 | 0% | 0% |
+| 1 万集中 | 2 秒 | 6.6884 | 7.9943 | 0% | 0% |
+| 2 万集中 | 2 秒 | 13.9213 | 13.8159 | 1.9208% | 2.0280% |
+| 2 万集中 | 4 秒 | 14.9123 | 14.0901 | 1.2898% | 2.8651% |
+
+1 万玩家分散投递的固定数据重放耗时降低了 46.7%，但同负载下消息 P99 未降低。2 万玩家集中投递 4 秒时，6 对测试中有 5 对的缓冲组丢弃更多。共 48 轮，成功写入的 18,905,796 行日志与文件副本逐字节一致，主输出错误、文件错误和应急输出均为 0。
+
 ### Logger 独立基准
 
 在同一台机器上运行 `BenchmarkLoggerWith`，每轮从玩家服务日志派生 10,000 次 `With("player_id", i)`，共 3 轮。异步模式下，单次派生的分配次数从 36 次降到 5 次，分配量从 2,427 字节降到 279 字节。这里统计创建时累计分配的字节数，不代表每名在线玩家的常驻内存。
@@ -341,4 +420,4 @@ sum by (namespace, pod) (increase(mote_logger_write_errors_total[5m]))
 go test -run '^$' -bench BenchmarkLogger -benchmem -benchtime=5000x -count=3 ./framework/logger
 ```
 
-[配置](logger.go) · [Handler](handler.go) · [格式化](format.go) · [环形队列](queue.go) · [批量写入与统计](output.go) · [集成与并发测试](logger_test.go)
+[配置](logger.go) · [Handler](handler.go) · [格式化](format.go) · [环形队列](queue.go) · [批量写入与统计](output.go) · [文件轮转](file.go) · [归档清理](archive.go) · [集成与并发测试](logger_test.go)

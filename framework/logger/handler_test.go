@@ -37,7 +37,7 @@ func TestTerminalLineColor(t *testing.T) {
 		if err := child.Handle(context.Background(), r); err != nil {
 			t.Fatal(err)
 		}
-		line := "14:32:08.125  " + tc.label + "player        登录  mode=standalone  id=17  Token=[REDACTED]"
+		line := "14:32:08.125  " + tc.label + "player        mode=standalone  登录  id=17  Token=[REDACTED]"
 		if buf.String() != tc.color+line+"\x1b[0m\n" {
 			t.Fatalf("整行颜色、列宽或脱敏有误 %q", buf.String())
 		}

@@ -21,6 +21,8 @@ type Stats struct {
 	Batches     uint64 // 主输出累计成功写入的批次数，同步模式每条算一批。
 	WriteErrors uint64 // 主输出写入、应急写入和缓冲刷新累计失败次数。
 	Fallback    uint64 // 累计尝试转写标准错误的日志条数。
+	FileWritten uint64 // 文件副本完整写入的批次所包含的日志条数。
+	FileErrors  uint64 // 文件打开、写入、轮转、维护或关闭失败次数。
 
 	DroppedDebug uint64 // 达到普通日志入队上限后丢弃的 DEBUG 条数。
 	DroppedInfo  uint64 // 达到普通日志入队上限后丢弃的 INFO 条数。
@@ -37,6 +39,7 @@ func (l *Logger) Stats() Stats {
 	s := Stats{
 		Written: o.written.Load(), Batches: o.batches.Load(),
 		WriteErrors: o.writeErrors.Load(), Fallback: o.fallbacks.Load(),
+		FileWritten: o.fileWritten.Load(), FileErrors: o.fileErrors.Load(),
 	}
 	if q := o.queue; q != nil {
 		q.mu.Lock()
@@ -51,6 +54,7 @@ func (l *Logger) Stats() Stats {
 type output struct {
 	current atomic.Pointer[Config] // 最近一次生效的只读日志配置。
 	writer  io.Writer              // 正常写入的目标，默认使用标准输出。
+	file    *fileWriter            // 可选文件副本，由同步写入锁或唯一的异步 Worker 管理。
 	stderr  io.Writer              // 主输出失败或队列满时的应急输出目标。
 	queue   *queue                 // 异步模式的环形队列，同步模式为 nil。
 	writeMu sync.Mutex             // 同步模式下串行化写入和关闭时的刷新。
@@ -62,9 +66,52 @@ type output struct {
 	batches     atomic.Uint64 // 主输出成功写入的总批次数。
 	writeErrors atomic.Uint64 // 所有输出写入或刷新失败的总次数。
 	fallbacks   atomic.Uint64 // 尝试应急写入的日志总条数。
+	fileWritten atomic.Uint64 // 文件完整写入的日志条数。
+	fileErrors  atomic.Uint64 // 文件写入和后台维护失败次数。
 	errMu       sync.Mutex    // 保护首次写入错误和首次刷新错误的记录。
 	writeErr    error         // 首次写入失败的原因，关闭时返回。
 	flushErr    error         // 首次刷新失败的原因，关闭时返回。
+	fileErr     error         // 首次文件错误，关闭时返回。
+}
+
+func (o *output) configureFile(cfg FileConfig) error {
+	if o.file == nil {
+		if cfg.Path == "" {
+			return nil
+		}
+		o.file = &fileWriter{report: o.fileFailure}
+	}
+	return o.file.configure(cfg, time.Now())
+}
+
+func (o *output) reloadFile(cfg FileConfig) {
+	apply := func() {
+		if err := o.configureFile(cfg); err != nil {
+			o.fileFailure(err)
+		}
+	}
+	if o.queue != nil {
+		o.queue.updateAfterPending(apply)
+		return
+	}
+	o.writeMu.Lock()
+	defer o.writeMu.Unlock()
+	if !o.closed.Load() {
+		apply()
+	}
+}
+
+func (o *output) fileFailure(err error) {
+	o.fileErrors.Add(1)
+	o.errMu.Lock()
+	first := o.fileErr == nil
+	if first {
+		o.fileErr = fmt.Errorf("logger: file: %w", err)
+	}
+	o.errMu.Unlock()
+	if first && o.stderr != nil {
+		fmt.Fprintln(o.stderr, "logger: file:", err)
+	}
 }
 
 // submit 接管已格式化的缓冲区。只有成功入队时才交给 Worker 回收。
@@ -119,9 +166,8 @@ func writeFull(w io.Writer, p []byte) (int, error) {
 	return n, err
 }
 
-func (o *output) fallback(p []byte, count int) (int, error) {
-	o.fallbacks.Add(uint64(count))
-	// 标准错误可能单独重定向，降级时去掉主输出的整行颜色。
+// 文件副本和应急输出不继承终端颜色，普通文本和 JSON 直接复用原始字节。
+func plainBytes(p []byte) []byte {
 	if bytes.IndexByte(p, '\x1b') >= 0 {
 		for _, color := range levelColors {
 			if bytes.Contains(p, []byte(color)) {
@@ -130,7 +176,12 @@ func (o *output) fallback(p []byte, count int) (int, error) {
 		}
 		p = bytes.ReplaceAll(p, []byte(resetColor), nil)
 	}
-	n, err := writeFull(o.stderr, p)
+	return p
+}
+
+func (o *output) fallback(p []byte, count int) (int, error) {
+	o.fallbacks.Add(uint64(count))
+	n, err := writeFull(o.stderr, plainBytes(p))
 	if err != nil {
 		o.failure(err, false)
 	}
@@ -139,6 +190,13 @@ func (o *output) fallback(p []byte, count int) (int, error) {
 
 func (o *output) write(p []byte, count int) (int, error) {
 	n, err := writeFull(o.writer, p)
+	if o.file != nil && o.file.policy != nil {
+		if fileErr := o.file.write(plainBytes(p), time.Now()); fileErr != nil {
+			o.fileFailure(fileErr)
+		} else {
+			o.fileWritten.Add(uint64(count))
+		}
+	}
 	if err != nil {
 		o.failure(err, false)
 		if o.stderr != nil {
@@ -187,7 +245,7 @@ func (o *output) writeBatch(batch *bytes.Buffer, entries []*bytes.Buffer) {
 
 // run 空闲后的首批立即写出，只有写完仍有积压时才合批。
 func (o *output) run(now func() time.Time) {
-	defer close(o.done)
+	defer o.finish()
 	q := o.queue
 	var entries []*bytes.Buffer
 	var batch bytes.Buffer
@@ -232,6 +290,14 @@ func (o *output) run(now func() time.Time) {
 	}
 }
 
+// 所有已接收的批次处理完后，关闭文件并等后台维护完成。
+func (o *output) finish() {
+	if o.file != nil {
+		o.file.close()
+	}
+	close(o.done)
+}
+
 // Shutdown 关闭入口并等待排空。上下文超时只结束本次等待，允许稍后继续等待。
 func (l *Logger) Shutdown(ctx context.Context) error {
 	o := l.out
@@ -248,7 +314,7 @@ func (l *Logger) Shutdown(ctx context.Context) error {
 			go func() {
 				o.writeMu.Lock()
 				defer o.writeMu.Unlock()
-				defer close(o.done)
+				defer o.finish()
 				o.flush()
 			}()
 		}
@@ -262,7 +328,7 @@ func (l *Logger) Shutdown(ctx context.Context) error {
 			return fmt.Errorf("logger: shutdown: %w", ctx.Err())
 		}
 	}
-	return errors.Join(o.writeErr, o.flushErr)
+	return errors.Join(o.writeErr, o.flushErr, o.fileErr)
 }
 
 // Close 供 DI 调用。超时后外部 Writer 仍可能被使用，须等 Shutdown 完成再释放。

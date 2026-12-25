@@ -28,6 +28,7 @@ func (h *handler) writeText(b *bytes.Buffer, r slog.Record) {
 		b.WriteString("  ")
 	}
 	column(b, r.Level.String(), 5)
+	b.WriteString("  ")
 	service := h.service
 	// 未绑定服务时也支持直接传入字符串字段，不提前求值其他动态字段。
 	inline := service == "" && h.prefix == ""
@@ -43,8 +44,10 @@ func (h *handler) writeText(b *bytes.Buffer, r slog.Record) {
 		service = "-"
 	}
 	column(b, singleLine(service), 12)
-	b.WriteString(singleLine(r.Message))
+	// With 固定字段自带前导间距，放在正文前；本次调用的字段跟在正文后。
 	b.WriteString(h.text)
+	b.WriteString("  ")
+	b.WriteString(singleLine(r.Message))
 	r.Attrs(func(a slog.Attr) bool {
 		if !inline || !isService(a) {
 			appendTextAttr(b, h.prefix, a)
@@ -69,7 +72,6 @@ func column(b *bytes.Buffer, s string, width int) {
 	for range max(0, width) {
 		b.WriteByte(' ')
 	}
-	b.WriteString("  ")
 }
 
 func singleLine(s string) string {
