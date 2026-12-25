@@ -121,6 +121,15 @@ func writeFull(w io.Writer, p []byte) (int, error) {
 
 func (o *output) fallback(p []byte, count int) (int, error) {
 	o.fallbacks.Add(uint64(count))
+	// 标准错误可能单独重定向，降级时去掉主输出的整行颜色。
+	if bytes.IndexByte(p, '\x1b') >= 0 {
+		for _, color := range levelColors {
+			if bytes.Contains(p, []byte(color)) {
+				p = bytes.ReplaceAll(p, []byte(color), nil)
+			}
+		}
+		p = bytes.ReplaceAll(p, []byte(resetColor), nil)
+	}
 	n, err := writeFull(o.stderr, p)
 	if err != nil {
 		o.failure(err, false)

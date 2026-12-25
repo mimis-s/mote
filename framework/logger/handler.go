@@ -4,24 +4,28 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 )
 
 // 每个派生日志只保存不可变的固定字段。切换格式时无需重建业务侧持有的 Logger。
 type handler struct {
-	out     *output  // 节点共享的配置、队列和输出。
-	cluster bool     // 未指定格式时，集群默认使用 JSON。
-	service string   // 文本中单独成列的顶层服务名。
-	text    string   // 已格式化的文本固定字段。
-	json    string   // 已格式化的 JSON 固定字段，保留未闭合的分组。
-	prefix  string   // 文本字段的分组路径，末尾包含分隔点。
-	groups  []string // WithGroup 建立的分组，派生时只追加。
-	open    int      // 固定字段中已有内容的 JSON 分组层数。
+	out       *output  // 节点共享的配置、队列和输出。
+	cluster   bool     // 未指定格式时，集群默认使用 JSON。
+	autoColor bool     // 创建时检测一次终端能力，派生日志复用结果。
+	service   string   // 文本中单独成列的顶层服务名。
+	text      string   // 已格式化的文本固定字段。
+	json      string   // 已格式化的 JSON 固定字段，保留未闭合的分组。
+	prefix    string   // 文本字段的分组路径，末尾包含分隔点。
+	groups    []string // WithGroup 建立的分组，派生时只追加。
+	open      int      // 固定字段中已有内容的 JSON 分组层数。
 }
 
 func newHandler(out *output, cluster bool) *handler {
-	return &handler{out: out, cluster: cluster}
+	file, ok := out.writer.(*os.File)
+	auto := ok && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && supportsColor(file)
+	return &handler{out: out, cluster: cluster, autoColor: auto}
 }
 
 func (h *handler) Enabled(_ context.Context, level slog.Level) bool {
@@ -29,15 +33,22 @@ func (h *handler) Enabled(_ context.Context, level slog.Level) bool {
 }
 
 func (h *handler) Handle(_ context.Context, r slog.Record) error {
-	format := h.out.current.Load().Format
+	cfg := h.out.current.Load()
+	level := priorityOf(r.Level)
 	b := buffers.Get().(*bytes.Buffer)
-	if format == "json" || format == "" && h.cluster {
+	if cfg.Format == "json" || cfg.Format == "" && h.cluster {
 		h.writeJSON(b, r)
 	} else {
+		if h.autoColor {
+			b.WriteString(levelColors[level])
+		}
 		h.writeText(b, r)
+		if h.autoColor {
+			b.WriteString(resetColor)
+		}
 	}
 	b.WriteByte('\n')
-	return h.out.submit(priorityOf(r.Level), b)
+	return h.out.submit(level, b)
 }
 
 func (h *handler) WithAttrs(attrs []slog.Attr) slog.Handler {

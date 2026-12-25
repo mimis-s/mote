@@ -34,6 +34,10 @@ root.With("service", "gateway").Error("连接断开", "session_id", 42)
 14:32:09.002  ERROR  gateway       连接断开  mode=standalone  session_id=42
 ```
 
+**终端颜色**　支持 ANSI 的终端默认按级别为整行文本上色，覆盖时间、级别、服务名、消息和全部字段。DEBUG 青色、INFO 绿色、WARN 黄色、ERROR 红色。换行前恢复默认颜色。启动日志遵循同一规则，无需配置。
+
+JSON、文件、管道、非文件 Writer 和应急输出不附加颜色。创建 Logger 时若检测到非空的 `NO_COLOR` 或 `TERM=dumb`，也会使用纯文本。Windows 控制台需已启用 ANSI 转义。
+
 集群默认使用 `json`。服务名保留为 `service` 字段，`WithGroup("request")` 生成嵌套对象，文本中则显示为 `request.player_id`。
 
 ```json

@@ -317,7 +317,7 @@ func TestBootstrapAndWriteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	if !strings.Contains(text, "启动失败") || !strings.Contains(text, "降级输出") ||
+	if strings.Contains(text, "\x1b") || !strings.Contains(text, "启动失败") || !strings.Contains(text, "降级输出") ||
 		strings.Contains(text, "plaintext") || strings.Count(text, "[REDACTED]") != 2 {
 		t.Fatalf("标准错误输出有误 %q", text)
 	}

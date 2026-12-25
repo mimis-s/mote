@@ -13,6 +13,15 @@ import (
 	"unicode/utf8"
 )
 
+const resetColor = "\x1b[0m"
+
+var levelColors = [priorities]string{
+	debug: "\x1b[36m", // 青色
+	info:  "\x1b[32m", // 绿色
+	warn:  "\x1b[33m", // 黄色
+	fault: "\x1b[31m", // 红色
+}
+
 func (h *handler) writeText(b *bytes.Buffer, r slog.Record) {
 	if !r.Time.IsZero() {
 		b.Write(r.Time.AppendFormat(b.AvailableBuffer(), "15:04:05.000"))
