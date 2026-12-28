@@ -55,9 +55,19 @@ func (b *Mailbox) pop() *delivery {
 
 // dispatch 在同一临界区检查空闲、占用服务额度或入队，不在锁内执行业务。
 func (g *ExecutionGroup) dispatch(m message, control, immediate bool) error {
-	if m.req.Self != g.key {
+	_, err := g.submit(m, control, immediate)
+	return err
+}
+
+// submit 明确区分准入拒绝和业务返回的同名错误，只有前者可补选实例。
+func (g *ExecutionGroup) submit(m message, control, immediate bool) (bool, error) {
+	if g.spread != nil {
+		if m.req.Self.Kind != g.key.Kind {
+			return false, ErrNotMember
+		}
+	} else if m.req.Self != g.key {
 		if _, ok := g.members[m.req.Self]; !ok {
-			return ErrNotMember
+			return false, ErrNotMember
 		}
 	}
 	m.req.Members = g.members
@@ -66,9 +76,16 @@ func (g *ExecutionGroup) dispatch(m message, control, immediate bool) error {
 	if err := g.admit(control, immediate); err != nil {
 		g.stats.Rejected++
 		g.mu.Unlock()
-		return err
+		return false, err
 	}
 	g.stats.Accepted++
+	if g.spread != nil {
+		n := 1 + g.box.size
+		if !start {
+			n++
+		}
+		g.load.Store(int64(n))
+	}
 	if immediate {
 		g.mu.Unlock()
 		err, fault, skipped := g.execute(m)
@@ -76,7 +93,7 @@ func (g *ExecutionGroup) dispatch(m message, control, immediate bool) error {
 		if next := g.finish(fault, skipped); next != nil {
 			go g.processLoop(next)
 		}
-		return err
+		return true, err
 	}
 	d := deliveries.Get().(*delivery)
 	d.message = m
@@ -88,7 +105,7 @@ func (g *ExecutionGroup) dispatch(m message, control, immediate bool) error {
 	if start {
 		go g.processLoop(d)
 	}
-	return d.wait(m.ctx)
+	return true, d.wait(m.ctx)
 }
 
 func (g *ExecutionGroup) admit(control, immediate bool) error {
@@ -172,6 +189,9 @@ func (g *ExecutionGroup) finish(fault, skipped bool) *delivery {
 		d := g.box.pop()
 		g.limiter.pending.Add(-1)
 		if !fault {
+			if g.spread != nil && g.drained == nil {
+				g.load.Store(int64(1 + g.box.size))
+			}
 			return d
 		}
 		// 组已隔离，逐条唤醒待处理请求，禁止在异常状态下继续执行业务。
@@ -181,6 +201,16 @@ func (g *ExecutionGroup) finish(fault, skipped bool) *delivery {
 	}
 	g.permit.Add(-1)
 	g.permit = nil
+	if g.clock != nil {
+		g.idleSince = g.clock.Load()
+	}
+	if g.spread != nil {
+		if g.drained != nil {
+			g.load.Store(-1)
+		} else {
+			g.load.Store(0)
+		}
+	}
 	if g.drained != nil {
 		close(g.drained)
 	}

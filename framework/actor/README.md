@@ -1,90 +1,83 @@
-# Actor 执行组与邮箱
+# ActorRuntime、执行组与邮箱
 
-`ExecutionGroup` 保证同一组只有一个业务请求在执行。需要排队的组由 `Mailbox` 按需启动消费者。每个服务共享一个 `Limiter`，限制活跃组数和等待消息总数。
+`Runtime` 管理服务内的 Actor 实例。`ExecutionGroup` 保证组内串行执行，`Mailbox` 负责排队，`Limiter` 限制整个服务的并发与积压。
 
-[服务额度与热更新](#服务额度与热更新) · [组内调用](#组内调用) · [MMO 压测](#mmo-调度与背压压测) · [同组调用压测](#同组调用压测)
+[注册与激活](#注册与激活) · [请求分发](#请求分发) · [组内调用](#组内调用) · [执行组与邮箱](#executiongroup-与-mailbox-调度设计) · [服务额度](#服务额度与热更新) · [源码导航](#源码导航) · [压测结果](docs/benchmarks.md)
 
-## ExecutionGroup 与 Mailbox 调度设计
+## ActorRuntime 节点架构
 
-[![玩家命令和业务事件在 Gateway 共用一个邮箱，Player 组内直接调用，公会、地图和比赛各自排队](execution-group.svg)](execution-group.svg)
+[![启动时按服务装配工厂，跨组请求经 Router 选址后由目标进程的 ActorRuntime 选择 Keyed 执行组或 Spread 实例](docs/actor-runtime.svg)](docs/actor-runtime.svg)
 
-[查看 SVG 原图](execution-group.svg) · [组内调用规则](../../docs/server/architecture.md#调用与执行规则) · [玩家事件投递](../../docs/server/deployment.md#玩家事件投递)
+[查看 SVG 原图](docs/actor-runtime.svg) · [服务与工厂装配](../../docs/server/actor-factory.md) · [Router 节点选择](../router/README.md)
 
-已实现图中的**本地执行与准入规则**。蓝色箭头表示请求路径，橙色虚线表示玩家事件回到网关的设计。实际网络网关、MQ、按需激活和跨节点 Actor 选路仍在[设计中](../../docs/server/deployment.md#actor-同步调用)。
+每个进程共享一个 [Runtime](runtime.go)。启动时，[泛型工厂](factory.go) 在所属服务的 DI Scope 中完成依赖装配。运行时按 Kind 找到工厂和执行组策略。Router 只负责选节点，实例选择由目标节点完成。
 
-| 路径 | 如何执行 | 繁忙时 |
+| 策略 | 如何选实例 | 生命周期 |
 | --- | --- | --- |
-| 网关根请求 | 每位玩家一个 Gateway 组，首条请求取得额度再启动消费协程 | 已运行则排队，队满或无额度时拒绝 |
-| Gateway → Player | 复用调用协程，Player 没有邮箱 | 立即返回 `ErrBusy` |
-| Player → Hero → Bag | 同组通过 `actor.Call` 直接调用 | 活跃路径重复进入返回 `ErrReentrant` |
-| Player → 公共组 | 玩家保持执行权，等待目标邮箱的结果 | 允许有界排队 |
-| 公共组 → 其他公共组 | 仅当目标空闲且能立即取得额度时直接执行 | 立即返回 `ErrBusy`，避免双方循环等待 |
+| Keyed | 按执行组类型和业务 ID 查询分片表，Player、Bag、Hero 复用同一玩家组 | 玩家按需激活，分片轮询回收空闲组。地图由业务显式创建和销毁 |
+| Spread | 从固定实例池随机抽取两个实例，比较各自的原子负载计数，优先选择负载较低的一方 | 服务启动时预建。异常时隔离故障实例，按类型决定是否重建 |
 
-组间通过目标组的 `Call` 进入，沿用 Origin、RequestID 和真实截止时间。组内与跨组共用 16 层深度预算，禁止返回仍在执行的祖先组。禁止公共组同步调用玩家、玩家直调其他玩家。不要持有执行权循环重试。
+### 注册与激活
 
-### 接入示例
-
-每个服务只创建一次限制器，每个业务键只创建一个执行组。下例省略了实际业务，完整的玩家、公会、英雄和背包示例见 [mmo_test.go](mmo_test.go)。
+节点根容器登记 `b.Add(di.Single[*actor.Runtime]())`。使用跨节点调用时还要注册 [Registry](../registry/README.md) 和 [Router](../router/README.md)。每个服务先注册共享依赖和自己的 Limiter，在 `Service.Register` 末尾调用一次 `actor.Register`。例如下面的玩家服务，两个工厂通过参数类型推导得到相同的依赖集合。
 
 ```go
-func runExample(ctx context.Context, edgeLimits, playerLimits *actor.Limiter) error {
-    session := actor.Ref{Kind: "game.Session", ID: 80001}
-    player := actor.Ref{Kind: "game.Player", ID: 10001}
-    edge, err := actor.NewExecutionGroup(edgeLimits, actor.GroupConfig{
-        Key: session, Role: actor.Gateway, Capacity: 64, Reserve: 4,
-    })
-    if err != nil { return err }
-    group, err := actor.NewExecutionGroup(playerLimits, actor.GroupConfig{
-        Key: player, Role: actor.Player,
-    })
-    if err != nil { return err }
-    req := actor.Request{Self: session, Origin: session, RequestID: 12345}
-    return edge.Run(ctx, req, func(c actor.Context) error {
-        return group.Call(c, player, func(p actor.Context) error {
-            // 在玩家组内处理请求。此时 p.Caller() 是 session。
-            return nil
-        })
+type PlayerDeps struct {
+    Log *slog.Logger
+}
+
+type PlayerActor struct {
+    ID int64
+    Deps *PlayerDeps
+}
+
+type BagActor struct{ ID int64 }
+type PlayerService struct{}
+
+func (PlayerService) Name() string { return "player" }
+func (PlayerService) Register(scope *di.Container) error {
+    if err := scope.Add(di.Supply(slog.Default()),
+        di.ScopeProvide(actor.LimitSection("player_limits"))); err != nil {
+        return err
+    }
+    return actor.Register(scope, actor.Definition{
+        Role: actor.Player, Strategy: actor.Keyed, IdleTimeout: 10 * time.Minute,
+        Members: []actor.Member{
+            actor.Factory("game.Player", func(_ context.Context, id int64, deps *PlayerDeps) (*PlayerActor, error) {
+                return &PlayerActor{ID: id, Deps: deps}, nil
+            }),
+            actor.Factory("game.Bag", func(_ context.Context, id int64, _ *PlayerDeps) (*BagActor, error) {
+                return &BagActor{ID: id}, nil
+            }),
+        },
     })
 }
 ```
 
-- `GroupConfig.Key` 使用主 Actor 的引用。共享组在 `GroupConfig.Members` 提供已激活实例，构造时复制索引。框架忽略根请求自带的成员表。调用方负责同一业务键的唯一组装和入口鉴权。
-- `Run` 和 `Control` 是受信根入口。不得在业务方法中换用后台上下文绕过跨组检查。`Control` 只用于交接、下线等操作，依然遵守 FIFO。
-- 排队期间取消会使消息失效，槽位在出队时回收。已经开始的业务必须实际返回才会释放执行权。处理方法应响应 `ctx.Done()`。
-- 从组外调用 `Drain(ctx)` 封闭入口、排空已接收任务。等待超时不会强制解锁。业务 panic 返回带栈的 `ErrPanic`，当前组隔离，剩余请求收到 `ErrClosed`。恢复实例和事务回滚由上层负责。
+- 组内首个 Kind 标识执行组。访问任一成员都按相同业务 ID 激活整组。工厂按声明顺序执行，失败时逆序关闭已创建的成员。实现 `io.Closer` 的实例由 Runtime 释放。构造失败的工厂须自行清理未交付的资源。
+- **Keyed** 使用 64 个分片。同一编号只有一个创建者，工厂在锁外运行，激活占用服务并发额度。网关根入口和玩家访问公共组可以在服务等待预算内等待激活。Gateway 调 Player 和公共组互调遇到激活冲突返回 `ErrBusy`。
+- `IdleTimeout` 默认关闭。每秒检查一个分片，约 64 秒扫完。组进入空闲时记录运行秒数。回收和准入共用组锁，释放完成后才移除索引。异常组隔离后按原激活策略处理。
+- 地图、比赛使用 `Explicit: true`，在执行组外用 `r.Create(ctx, ref)` 和 `r.Destroy(ctx, ref)` 控制生命周期。迟到的请求返回 `ErrNotFound`。销毁排空超时后旧组保持关闭，需再次调用 Destroy 完成释放。
+- **Spread** 设置 `Role: actor.Public, Strategy: actor.Spread, PoolSize: 32`，只登记一个成员。工厂收到从 1 开始的槽号，处理请求时从 `c.Self().ID` 取得逻辑业务编号。业务数据不能依赖请求始终命中同一槽。
+- 正常随机比较两个槽，跳过祖先组、故障槽和不允许等待的忙组，最多检查 8 个槽。首次准入遇到队满、已关闭或立即调用冲突时最多尝试一个备用槽。业务方法一旦执行就不再补选。异常槽释放后由节点维护协程在后续轮询中补建。
 
-## 服务额度与热更新
+### 请求分发
 
-在服务的 `Register` 内调用 `scope.Add(di.ScopeProvide(actor.LimitSection("guild_limits")))`，由 DI 注入 `*actor.Limiter`。其他服务分别登记自己的配置段。无配置时使用以下默认值。
-
-```yaml
-guild_limits:
-  concurrency: 256  # 普通执行名额，直接调用和消费协程都计入
-  control: 8        # 额外的控制执行名额，也为服务总等待数增加 8 个控制位置
-  pending: 4096     # 服务所有邮箱合计的普通等待上限
-```
-
-配置通过校验后下一次准入读取新值。缩容不抢占在途任务。手动创建使用 `actor.NewLimiter(actor.DefaultLimits())` 和 `SetLimits`。服务关闭前先排空各组，再释放限制器。
-
-单邮箱默认容量 64，包含 4 个控制预留位。自定义容量且省略预留时，预留数为 `min(4, Capacity/4)`。普通额度耗尽后，控制任务可使用独立额度，使用该额度的消费者只接收控制任务。邮箱满返回 `ErrMailboxFull`，可用 `errors.Is(err, actor.ErrBusy)` 统一处理拒绝。服务总等待和并发额度耗尽返回 `ErrBusy`。
-
-`group.Stats()` 提供执行状态、积压峰值、接收、完成、跳过、拒绝和 panic 次数。`limiter.Stats()` 提供普通与控制额度占用、总积压和服务级拒绝数。队列清空后消费者退出，无全局 Scheduler 或 ReadyQueue。持续积压的组可能长期持有名额，首版不保证严格公平。
-
-## 源码导航
-
-| 文件 | 职责 |
+| 入口 | 适用范围 |
 | --- | --- |
-| [ref.go](ref.go) | `Ref` 和 `TypedRef` 表示目标身份 |
-| [context.go](context.go) | 读取当前调用身份、截止时间和按需生成的 CallID |
-| [call.go](call.go) | `Run` 接收根请求，`Call` 调用组员，定义请求参数和错误 |
-| [execution.go](execution.go) | 在内部管理对象池、执行令牌、活跃调用栈和重入检查 |
-| [group.go](group.go) | 组员、跨组权限、异常隔离和排空 |
-| [mailbox.go](mailbox.go) | 按需消费、环形队列、取消与结果交接 |
-| [limiter.go](limiter.go) | 服务额度、热更新与运行统计 |
+| `r.Run(ctx, req, handler)` | 受信的 Gateway 根请求。其他角色不能通过此入口建立调用树 |
+| `actor.Call(c, ref, method, in)` | 同组强类型直调，复用当前执行环境 |
+| `r.Call(c, ref, handler)` | 已知在本进程的跨组调用，目标组独立准入 |
+| `r.Route(c, ref, req, local, remote)` | 通过 Router 选节点。远端回调用收到的上下文调用 gRPC，并原样返回错误 |
+| `r.Receive(ctx, from, kind, handler)` | 经 RPC 鉴权的服务端适配器，调用角色来自受信鉴权结果，Kind 来自方法定义 |
+
+`Handler` 在获得执行权后收到当前实例和 Context，二者仅限本次同步调用使用。逻辑身份、活跃栈和 16 层预算跨进程延续，槽号和执行权留在本机。跨节点上游必须通过 RPC 的 `Authorize` 验证角色、会话及归属，业务适配器负责调用具体的 Protobuf 方法。可运行示例见 [本地分发与 gRPC 回环测试](dispatch_test.go)。
+
+停服时先撤下目录，服务拒绝新准入并等待正在执行的请求、激活和回收结束。等待超时保留服务依赖，可重试 `StopService` 或 `Stop`。节点关闭时按服务注册的逆序逐个排空，建议按公共服务、Player、Gateway 顺序注册，让入口先停止。
 
 ## 组内调用
 
-下面用手写的背包引用演示后续生成代码的调用方式。可运行用例覆盖[同组调用与重入](call_test.go)、[身份与编号](context_test.go)、[环境复用与隔离](execution_test.go)和[分配与性能](benchmark_test.go)。
+下面用手写的背包引用演示后续生成代码的调用方式。可运行用例覆盖[同组调用、身份与编号](actor_test.go)、[环境复用与隔离](runtime_test.go)和[分配与性能](benchmark_test.go)。
 
 ```go
 type bagKind struct{}
@@ -150,67 +143,86 @@ Player                  帧 0   令牌 101
 
 严禁保存或跨协程使用 Actor 执行资格。CAS 只保护框架入口，无法阻止业务协程直接修改 Actor 字段，也不提供事务回滚。
 
-## MMO 调度与背压压测
+## ExecutionGroup 与 Mailbox 调度设计
 
-[压测用例](mmo_test.go)使用本地真实执行组、邮箱和限制器，角色、公会操作用计数器模拟。Windows amd64，i7-11700，Go 1.26.1，GOMAXPROCS=16。请求已有编号，不含网络、数据库、登录和跨 Pod 传输。
+[![玩家命令和业务事件在 Gateway 共用一个邮箱，Player 组内直接调用，公会、地图和比赛各自排队](docs/execution-group.svg)](docs/execution-group.svg)
 
-### 正常负载
+[查看 SVG 原图](docs/execution-group.svg) · [组内调用规则](../../docs/server/architecture.md#调用与执行规则) · [玩家事件投递](../../docs/server/deployment.md#玩家事件投递)
 
-直接调用从 Player 组入口进入 Hero → Bag。并行场景经过 Gateway 邮箱 → Player → 公会邮箱，公会返回后执行 Hero → Bag。每个并发客户端每次只发一条请求。下表是 3 轮中位数，所有请求均成功，逐一核对背包与公会执行次数。并行场景的吞吐按总墙钟时间计算，不能当作单条请求延迟。
+已实现图中的**本地执行与准入规则**。蓝色箭头表示请求路径，橙色虚线表示玩家事件回到网关的设计。实际网络网关、MQ 和业务调用代码生成器仍在[设计中](../../docs/server/deployment.md#actor-同步调用)。
 
-| 场景 | 成功请求/秒 | B/op | allocs/op |
-| --- | ---: | ---: | ---: |
-| 单协程 Player 直接调用，含组准入和退出 | 319.1 万 | 0 | 0 |
-| 16 个玩家各访问独立公会 | 96.2 万 | 96 | 5 |
-| 16 个玩家访问同一个热点公会 | 76.3 万 | 73 | 4 |
+| 路径 | 如何执行 | 繁忙时 |
+| --- | --- | --- |
+| 网关根请求 | 每位玩家一个 Gateway 组，首条请求取得额度再启动消费协程 | 已运行则排队，队满或无额度时拒绝 |
+| Gateway → Player | 复用调用协程，Player 没有邮箱 | 立即返回 `ErrBusy` |
+| Player → Hero → Bag | 同组通过 `actor.Call` 直接调用 | 活跃路径重复进入返回 `ErrReentrant` |
+| Player → 公共组 | 玩家保持执行权，等待目标邮箱的结果 | 允许有界排队 |
+| 公共组 → 其他公共组 | 仅当目标空闲且能立即取得额度时直接执行 | 立即返回 `ErrBusy`，避免双方循环等待 |
 
-### 混合过载
+组间通过目标组的 `Call` 进入，沿用 Origin、RequestID 和真实截止时间。组内与跨组共用 16 层深度预算，禁止返回仍在执行的祖先组。禁止公共组同步调用玩家、玩家直调其他玩家。不要持有执行权循环重试。
 
-128 个模拟玩家连续发送命令，半数集中在同一公会，其余分布在另外 7 个公会。**刻意将公共服务限制为 4 个普通执行名额，每个公会只有 8 个普通排队位置**。拒绝后不重试。每轮 524,288 条，5 轮合计如下。
+### 接入示例
 
-| 处理结果 | 请求数 | 占比 |
-| --- | ---: | ---: |
-| 成功执行 | 535,654 | 20.43% |
-| 单公会队满 | 1,148,582 | 43.81% |
-| 服务并发额度不足 | 937,204 | 35.75% |
+每个服务只创建一次限制器，每个业务键只创建一个执行组。下例省略了实际业务，完整的玩家、公会、英雄和背包示例见 [benchmark_test.go](benchmark_test.go)。
 
-单公会最大积压始终为 8。五轮成功吞吐中位数为 **49.2 万次/秒**，各轮成功请求 P99 的中位数为 **3.00 ms**。这组小额度用于验证过载拒绝，不能据此推算线上拒绝率或可承载的在线人数。
-
-### 强制饱和与恢复
-
-固定阻塞两个公会，占满全部两个公共服务名额，再填满两条队列共 16 个普通等待位置。64 个玩家额外发送 65,536 条请求。3 轮中每轮均有 16,384 条因队满被拒绝、49,152 条因额度不足被拒绝，均未修改业务计数器。解锁后，16 条已接收请求全部执行一次，64 个玩家各再发一次均成功，最终各服务执行名额和积压计数归零。
-
-```powershell
-go test ./framework/actor -run '^$' -bench '^BenchmarkMMO$' -benchmem -benchtime=1s -count=3
-go test ./framework/actor -run '^TestMMOMixed$' -count=5 -v
-go test ./framework/actor -run '^TestMMOBackpressure$' -count=3 -v
+```go
+func runExample(ctx context.Context, edgeLimits, playerLimits *actor.Limiter) error {
+    session := actor.Ref{Kind: "game.Session", ID: 80001}
+    player := actor.Ref{Kind: "game.Player", ID: 10001}
+    edge, err := actor.NewExecutionGroup(edgeLimits, actor.GroupConfig{
+        Key: session, Role: actor.Gateway, Capacity: 64, Reserve: 4,
+    })
+    if err != nil { return err }
+    group, err := actor.NewExecutionGroup(playerLimits, actor.GroupConfig{
+        Key: player, Role: actor.Player,
+    })
+    if err != nil { return err }
+    req := actor.Request{Self: session, Origin: session, RequestID: 12345}
+    return edge.Run(ctx, req, func(c actor.Context) error {
+        return group.Call(c, player, func(p actor.Context) error {
+            // 在玩家组内处理请求。此时 p.Caller() 是 session。
+            return nil
+        })
+    })
+}
 ```
 
-## 同组调用压测
+- `GroupConfig.Key` 使用主 Actor 的引用。共享组在 `GroupConfig.Members` 提供已激活实例，构造时复制索引。框架忽略根请求自带的成员表。调用方负责同一业务键的唯一组装和入口鉴权。
+- `Run` 和 `Control` 是受信根入口。不得在业务方法中换用后台上下文绕过跨组检查。`Control` 只用于交接、下线等操作，依然遵守 FIFO。
+- 排队期间取消会使消息失效，槽位在出队时回收。已经开始的业务必须实际返回才会释放执行权。处理方法应响应 `ctx.Done()`。
+- 从组外调用 `Drain(ctx)` 封闭入口、排空已接收任务。等待超时不会强制解锁。业务 panic 返回带栈的 `ErrPanic`，当前组隔离，剩余请求收到 `ErrClosed`。恢复实例和事务回滚由上层负责。
 
-Windows amd64，Intel i7-11700，Go 1.26.1，GOMAXPROCS=16。每项跑 3 轮，每轮基准目标时长 1 秒，取中位数。使用已激活实例和整数参数，背包方法更新计数器。下表每次操作包含该行完整调用链，耗时为整条链的平均值。
+## 服务额度与热更新
 
-| 场景 | 每次操作耗时 | B/op | allocs/op |
-| --- | ---: | ---: | ---: |
-| 直接调用 Go 背包方法，禁止内联 | 1.231 ns | 0 | 0 |
-| Player → Bag | 71.12 ns | 0 | 0 |
-| Player → Bag，读取 Self、Caller、Origin、RequestID | 121.6 ns | 0 | 0 |
-| Player → Hero → Bag | 139.8 ns | 0 | 0 |
-| 同一请求顺序调用 Bag 10 次 | 724.9 ns | 0 | 0 |
-| 嵌套至 16 层，含根帧 | 1,298 ns | 0 | 0 |
-| 拒绝进入仍在栈中的 Actor | 35.93 ns | 0 | 0 |
-| 根请求进出及一次 Bag 调用，已有 RequestID | 150.6 ns | 0 | 0 |
-| 同上，生成 RequestID | 976.5 ns | 0 | 0 |
-| 同上，另由 Bag 读取并生成 CallID | 1,950 ns | 0 | 0 |
+在服务的 `Register` 内调用 `scope.Add(di.ScopeProvide(actor.LimitSection("guild_limits")))`，由 DI 注入 `*actor.Limiter`。其他服务分别登记自己的配置段。无配置时使用以下默认值。
 
-16 个并发工作协程各自持有独立状态，每个根请求携带已有编号并调用背包 10 次。中位数为每个请求 141.4 ns 的摊销墙钟时间，约 707 万个请求/秒。该数字表示多核总吞吐，不能作为单请求延迟。
-
-**累计分配验证**　在独立测试进程中设 GOMAXPROCS=1，预热后对比 `runtime.MemStats.Mallocs` 和 `TotalAlloc`。一个根请求内调用 100 万次，以及 10 万个根请求各调用 10 次，两种场景都复用实例和已有请求编号。各测 3 轮，每轮各自累计分配 **0 次、0 字节**。
-
-**适用范围**　同组基准包括引用展开、成员表查询、类型断言、重入检查、令牌切换和方法执行。根请求另含池的借还。连续发号受 UID 每 4 ms 最多 4096 个编号的限制。首次建组、池未命中、业务对象分配、日志、接口逃逸及跨进程传输可能产生分配。没有测量邮箱等待或完整游戏服务器吞吐。
-
-```powershell
-go test ./framework/actor -run '^$' -bench . -benchmem -benchtime=1s -count=3
-go test ./framework/actor -run '^TestAllocationTotals$' -cpu=1 -count=3 -v
-go test -short -race -shuffle=on -count=5 ./framework/actor
+```yaml
+guild_limits:
+  concurrency: 256  # 普通执行名额，直接调用和消费协程都计入
+  control: 8        # 额外的控制执行名额，也为服务总等待数增加 8 个控制位置
+  pending: 4096     # 服务所有邮箱合计的普通等待上限
 ```
+
+配置通过校验后下一次准入读取新值。缩容不抢占在途任务。手动创建使用 `actor.NewLimiter(actor.DefaultLimits())` 和 `SetLimits`。服务关闭前先排空各组，再释放限制器。
+
+单邮箱默认容量 64，包含 4 个控制预留位。自定义容量且省略预留时，预留数为 `min(4, Capacity/4)`。普通额度耗尽后，控制任务可使用独立额度，使用该额度的消费者只接收控制任务。邮箱满返回 `ErrMailboxFull`，可用 `errors.Is(err, actor.ErrBusy)` 统一处理拒绝。服务总等待和并发额度耗尽返回 `ErrBusy`。
+
+`group.Stats()` 提供执行状态、积压峰值、接收、完成、跳过、拒绝和 panic 次数。`limiter.Stats()` 提供普通与控制额度占用、总积压和服务级拒绝数。队列清空后消费者退出，无全局 Scheduler 或 ReadyQueue。持续积压的组可能长期持有名额，首版不保证严格公平。
+
+## 源码导航
+
+| 要了解的行为 | 实现 | 测试 |
+| --- | --- | --- |
+| 引用、请求、错误和组内调用 | [actor.go](actor.go) | [actor_test.go](actor_test.go) |
+| 调用身份、帧复用与重入保护 | [context.go](context.go) | [上下文](actor_test.go) · [令牌与复用](runtime_test.go) |
+| 服务注册、泛型工厂与启停 | [factory.go](factory.go) · [runtime.go](runtime.go) | [runtime_test.go](runtime_test.go) |
+| Keyed 激活与回收、Spread 选槽与补建 | [instance.go](instance.go) | [instance_test.go](instance_test.go) |
+| 本地分发、Router 选址和 RPC 调用栈 | [dispatch.go](dispatch.go) | [dispatch_test.go](dispatch_test.go) |
+| 执行组准入、邮箱、取消与排空 | [group.go](group.go) · [mailbox.go](mailbox.go) | [group_test.go](group_test.go) |
+| 服务并发额度、背压和热更新 | [limiter.go](limiter.go) | [limiter_test.go](limiter_test.go) |
+
+## 测试与压测
+
+在仓库根目录运行 `go test ./framework/actor`。并发检查用 `go test -race ./framework/actor`。
+
+[Runtime 压测](docs/benchmarks.md#runtime-压测) · [MMO 调度与背压压测](docs/benchmarks.md#mmo-调度与背压压测) · [同组调用压测](docs/benchmarks.md#同组调用压测) · [压测用例](benchmark_test.go)

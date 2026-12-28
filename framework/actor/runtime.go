@@ -1,0 +1,218 @@
+package actor
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/mimis-s/mote/framework/di"
+	"github.com/mimis-s/mote/framework/router"
+)
+
+// Runtime 在节点构建时填充类型表，运行期只读。不同服务的实例与并发额度相互隔离。
+type Runtime struct {
+	kinds    map[string]*table  // 任一成员类型均可直接找到所属组。
+	services []*serviceRuntime  // 已选中的服务，供轮询使用。
+	router   *router.Router     // 可选的跨节点选址组件。
+	seconds  atomic.Int64       // 自启动以来经过的真实秒数。
+	cancel   context.CancelFunc // 取消节点唯一的回收协程。
+	wg       sync.WaitGroup     // 等待回收结束。
+}
+
+type serviceRuntime struct {
+	runtime *Runtime      // 所属节点。
+	name    string        // 服务作用域名称。
+	scope   *di.Container // 仅用于启动装配。
+	limiter *Limiter      // 本服务共享的执行和等待额度。
+	tables  []*table      // 每种执行组只登记一次。
+	gate    sync.RWMutex  // 准入使用非阻塞读锁，停服独占后不再开放。
+	started bool          // 由应用按顺序调用启停钩子。
+	seal    sync.Once     // 多次停服只封闭一次。
+	done    chan struct{} // 在途调用和维护操作已经结束。
+}
+
+func (r *Runtime) Constructor(routes di.Optional[*router.Router]) { r.router = routes.Value }
+func (r *Runtime) Init(context.Context) error                     { return nil }
+
+func (r *Runtime) Start(context.Context) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	r.cancel = cancel
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		start := time.Now()
+		timer := time.NewTicker(time.Second)
+		defer timer.Stop()
+		for i := 0; ; i++ {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				r.seconds.Store(int64(time.Since(start) / time.Second))
+				r.maintain(ctx, i%shardCount)
+			}
+		}
+	}()
+	return nil
+}
+
+func (r *Runtime) Stop(context.Context) error {
+	if r.cancel != nil {
+		r.cancel()
+		r.wg.Wait()
+	}
+	return nil
+}
+
+func (r *Runtime) maintain(ctx context.Context, index int) {
+	for _, s := range r.services {
+		if !s.gate.TryRLock() {
+			continue
+		}
+		for _, t := range s.tables {
+			var err error
+			if t.Strategy == Spread {
+				err = t.refill(ctx)
+			} else if t.IdleTimeout > 0 {
+				err = t.sweep(index)
+			}
+			if err != nil {
+				slog.Error("Actor 实例维护失败", "service", s.name, "kind", t.Members[0].kind, "error", err)
+			}
+		}
+		s.gate.RUnlock()
+	}
+}
+
+func (s *serviceRuntime) Init(context.Context) error { return nil }
+
+func (s *serviceRuntime) Start(ctx context.Context) error {
+	for _, t := range s.tables {
+		for i, m := range t.Members {
+			create, err := m.bind(s.scope)
+			if err != nil {
+				return err
+			}
+			t.factories = append(t.factories, create)
+			t.Members[i] = Member{kind: m.kind}
+		}
+		if t.Strategy == Keyed {
+			t.shards = make([]shard, shardCount)
+		} else {
+			t.slots = make([]atomic.Pointer[ExecutionGroup], t.PoolSize)
+			if err := t.refill(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	s.scope = nil
+	s.started = true
+	s.gate.Unlock()
+	return nil
+}
+
+// Quiesce 封闭该服务。超时后继续保留实例和依赖，下一次停服沿用原先的等待。
+func (s *serviceRuntime) Quiesce(ctx context.Context) error {
+	if !s.started {
+		return nil
+	}
+	s.seal.Do(func() { go func() { s.gate.Lock(); close(s.done) }() })
+	select {
+	case <-s.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *serviceRuntime) Stop(context.Context) error {
+	// 启动回滚没有预排空阶段，同样不能提前关闭仍在使用的实例。
+	if err := s.Quiesce(context.Background()); err != nil {
+		return err
+	}
+	var err error
+	for _, t := range s.tables {
+		for i := range t.shards {
+			for _, e := range t.shards[i].entries {
+				err = errors.Join(err, t.dispose(e.group))
+			}
+		}
+		for i := range t.slots {
+			if g := t.slots[i].Load(); g != nil {
+				err = errors.Join(err, t.dispose(g))
+			}
+		}
+		t.shards, t.slots, t.factories = nil, nil, nil
+	}
+	s.scope, s.limiter = nil, nil
+	return err
+}
+
+func (t *table) dispose(g *ExecutionGroup) error {
+	if err := g.Drain(context.Background()); err != nil {
+		return err
+	}
+	return t.release(g)
+}
+
+// Create 显式创建一个完整执行组，重复创建返回 ErrExists。
+func (r *Runtime) Create(ctx context.Context, ref Ref) error {
+	t, err := r.keyed(ctx, ref)
+	if err != nil {
+		return err
+	}
+	defer t.service.gate.RUnlock()
+	_, err = t.get(ctx, ref.ID, true, false)
+	return err
+}
+
+// Destroy 等待已接收的消息后逆序关闭所有成员。排空超时可再次调用，不会开放旧组。
+func (r *Runtime) Destroy(ctx context.Context, ref Ref) error {
+	t, err := r.keyed(ctx, ref)
+	if err != nil {
+		return err
+	}
+	defer t.service.gate.RUnlock()
+	sh := t.shard(ref.ID)
+	sh.RLock()
+	e := sh.entries[ref.ID]
+	if e == nil {
+		sh.RUnlock()
+		return ErrNotFound
+	}
+	g := e.group
+	sh.RUnlock()
+	if g == nil {
+		return ErrBusy
+	}
+	if err = g.Drain(ctx); err != nil {
+		return err
+	}
+	return t.remove(g)
+}
+
+func (r *Runtime) keyed(ctx context.Context, ref Ref) (*table, error) {
+	if ctx == nil || !ref.Valid() {
+		return nil, ErrInvalidRequest
+	}
+	if ctx.Value(actorContextKey{}) != nil {
+		return nil, ErrForbidden
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t := r.kinds[ref.Kind]
+	if t == nil {
+		return nil, ErrNotFound
+	}
+	if t.Strategy != Keyed {
+		return nil, ErrInvalidRequest
+	}
+	if !t.service.gate.TryRLock() {
+		return nil, ErrClosed
+	}
+	return t, nil
+}

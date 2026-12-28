@@ -1,0 +1,195 @@
+package actor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/mimis-s/mote/framework/registry"
+	"github.com/mimis-s/mote/framework/router"
+	"github.com/mimis-s/mote/framework/transport/rpc"
+	"github.com/mimis-s/mote/framework/transport/rpc/wire"
+	"github.com/mimis-s/mote/framework/uid"
+)
+
+// Run 只允许受信网关建立新的调用树。上游为远端 Actor 时使用 Receive。
+func (r *Runtime) Run(ctx context.Context, req Request, handle Handler) error {
+	if ctx == nil || handle == nil {
+		return ErrInvalidRequest
+	}
+	if ctx.Value(actorContextKey{}) != nil {
+		return ErrForbidden
+	}
+	if err := req.prepare(ctx); err != nil {
+		return err
+	}
+	return r.dispatch(message{ctx: ctx, req: req, invoke: handle}, 0)
+}
+
+// Call 用于同进程跨组同步调用。同组成员仍用泛型 Call 直接操作当前帧。
+func (r *Runtime) Call(c Context, target Ref, handle Handler) error {
+	if !c.claim() {
+		return ErrInactive
+	}
+	defer c.release()
+	if !target.Valid() || handle == nil {
+		return ErrInvalidRequest
+	}
+	if err := c.exec.checkTarget(target); err != nil {
+		return err
+	}
+	if c.exec.group == nil {
+		return ErrForbidden
+	}
+	return r.local(c, target, handle, 0)
+}
+
+// Route 供强类型适配器发起跨组调用。远程回调使用传入的上下文调用标准 gRPC 客户端。
+func (r *Runtime) Route(c Context, target Ref, req router.Request, local Handler, remote func(context.Context, registry.Target) error) (router.Route, error) {
+	if !c.claim() {
+		return router.Route{}, ErrInactive
+	}
+	defer c.release()
+	e := c.exec
+	if r.router == nil || local == nil || remote == nil || !target.Valid() {
+		return router.Route{}, ErrInvalidRequest
+	}
+	if e.group == nil {
+		return router.Route{}, ErrForbidden
+	}
+	if err := e.checkTarget(target); err != nil {
+		return router.Route{}, err
+	}
+	if err := c.Err(); err != nil {
+		return router.Route{}, err
+	}
+	id, err := uid.New()
+	if err != nil {
+		return router.Route{}, err
+	}
+	var outbound context.Context
+	return r.router.Do(c.parent, req, func(ctx context.Context, route router.Route) error {
+		if route.Local {
+			t := r.kinds[target.Kind]
+			if t == nil || t.service.name != req.Service {
+				return ErrNotFound
+			}
+			return r.local(c, target, local, int64(id))
+		}
+		if outbound == nil {
+			info := &wire.Call{TargetId: target.ID, RequestId: e.request.RequestID, CallId: int64(id),
+				Origin: reference(e.request.Origin), Caller: reference(e.current().self),
+				Stack: e.appendStack(make([]*wire.Reference, 0, e.base+e.depth))}
+			if parent := rpc.CallFrom(ctx); parent != nil {
+				info.SessionEpoch, info.ExecutionEpoch, info.ShardEpoch = parent.SessionEpoch, parent.ExecutionEpoch, parent.ShardEpoch
+			}
+			outbound = rpc.WithCall(ctx, info)
+		}
+		return remote(outbound, route.Target)
+	})
+}
+
+// Receive 只供已认证的 RPC 适配器调用。from 由服务端鉴权结果提供，kind 来自方法定义。
+// 保留远端祖先，不继承远端的组执行权；公共组互调即使跨节点也禁止排队。
+func (r *Runtime) Receive(ctx context.Context, from Role, kind string, handle Handler) error {
+	if ctx == nil || handle == nil || from < Gateway || from > Public {
+		return ErrInvalidRequest
+	}
+	if ctx.Value(actorContextKey{}) != nil {
+		return ErrForbidden
+	}
+	call := rpc.CallFrom(ctx)
+	if call == nil || len(call.Stack) == 0 || call.RequestId <= 0 || call.CallId <= 0 {
+		return ErrInvalidRequest
+	}
+	if len(call.Stack) >= MaxDepth {
+		return ErrDepth
+	}
+	req := Request{Self: Ref{Kind: kind, ID: call.TargetId}, Origin: readRef(call.Origin), Caller: readRef(call.Caller),
+		RequestID: call.RequestId, CallID: call.CallId, stack: make([]Ref, 0, len(call.Stack))}
+	for _, v := range call.Stack {
+		ref := readRef(v)
+		if !ref.Valid() {
+			return ErrInvalidRequest
+		}
+		if req.Self == ref || slices.Contains(req.stack, ref) {
+			return ErrReentrant
+		}
+		req.stack = append(req.stack, ref)
+	}
+	if req.stack[len(req.stack)-1] != req.Caller {
+		return ErrInvalidRequest
+	}
+	if err := req.prepare(ctx); err != nil {
+		return err
+	}
+	return r.dispatch(message{ctx: ctx, req: req, invoke: handle}, from)
+}
+
+func (r *Runtime) local(c Context, target Ref, handle Handler, callID int64) error {
+	e := c.exec
+	req := Request{Self: target, Caller: e.current().self, Origin: e.request.Origin, RequestID: e.request.RequestID, CallID: callID}
+	return r.dispatch(message{ctx: c.parent, req: req, invoke: handle, previous: e}, e.group.role)
+}
+
+func (r *Runtime) dispatch(m message, from Role) error {
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
+	t := r.kinds[m.req.Self.Kind]
+	if t == nil {
+		return ErrNotFound
+	}
+	if from == 0 && t.Role != Gateway || from != 0 && !allowed(from, t.Role) {
+		return ErrForbidden
+	}
+	if !t.service.gate.TryRLock() {
+		return ErrClosed
+	}
+	defer t.service.gate.RUnlock()
+	if t.Strategy == Spread {
+		return t.spreadCall(m, from == Public)
+	}
+	key := t.config(m.req.Self.ID).Key
+	stack := m.req.stack
+	for p := m.previous; p != nil; p = p.previous {
+		stack = p.request.stack
+		if p.group.key == key && p.group.spread == nil {
+			return ErrReentrant
+		}
+	}
+	for _, ref := range stack {
+		if ref.ID == key.ID && r.kinds[ref.Kind] == t {
+			return ErrReentrant
+		}
+	}
+	g, err := t.get(m.ctx, key.ID, false, from == Player || from == 0)
+	if err != nil {
+		return err
+	}
+	accepted, err := g.submit(m, false, t.Role == Player || from == Public)
+	if accepted && errors.Is(err, ErrPanic) && g.Stats().Panics > 0 {
+		if closeErr := t.remove(g); closeErr != nil {
+			return errors.Join(err, fmt.Errorf("actor: cleanup: %w", closeErr))
+		}
+	}
+	return err
+}
+
+func reference(ref Ref) *wire.Reference { return &wire.Reference{Kind: ref.Kind, Id: ref.ID} }
+
+func (e *execution) appendStack(stack []*wire.Reference) []*wire.Reference {
+	if e.previous != nil {
+		stack = e.previous.appendStack(stack)
+	}
+	for _, ref := range e.request.stack {
+		stack = append(stack, reference(ref))
+	}
+	for i := 0; i < e.depth; i++ {
+		stack = append(stack, reference(e.frames[i].self))
+	}
+	return stack
+}
+
+func readRef(ref *wire.Reference) Ref { return Ref{Kind: ref.GetKind(), ID: ref.GetId()} }

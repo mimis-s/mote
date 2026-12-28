@@ -23,6 +23,9 @@ type Container struct {
 // NewNode 创建一个空的节点依赖容器。
 func NewNode() *Container { return &Container{name: "node"} }
 
+// Name 返回注册时确定的节点或服务作用域名称。
+func (c *Container) Name() string { return c.name }
+
 // Service 获取或创建节点下的服务容器。同名服务复用同一容器。
 // 名称为空、在服务下再建服务或构建开始后新增服务时返回 nil。
 func (c *Container) Service(name string) *Container {

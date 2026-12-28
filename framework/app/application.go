@@ -228,7 +228,10 @@ func (a *Application) stop(ctx context.Context, name string) error {
 		withdraw = a.publish(ctx, a.services)
 	}
 	// 等待超时保留组件和依赖，允许再次 Stop。排空开始后则尽量完成所有清理。
-	if err = target.Quiesce(ctx); err != nil {
+	if err = target.Quiesce(ctx); err == nil {
+		err = quiesceSteps(ctx, steps)
+	}
+	if err != nil {
 		a.mu.Lock()
 		a.finish()
 		a.mu.Unlock()

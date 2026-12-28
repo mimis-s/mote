@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="zh-CN" width="1200" height="1192" viewBox="0 0 1200 1192" role="img" aria-labelledby="title desc">
+  <title id="title">Mote · ActorRuntime 节点架构</title>
+  <desc id="desc">启动时由 Application 选择服务，使用各自 DI 作用域装配工厂。跨组调用经 Router 选择节点，在目标进程由 ActorRuntime 按类型选择实例。Keyed 按业务 ID 复用执行组，Spread 在不同实例之间分流。每个服务内的执行组共享一个 Limiter。</desc>
+  <defs>
+    <style>
+      text { font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif; font-size:20px; fill:#17324f }
+      .title { font-size:34px; font-weight:700; fill:white }
+      .light { fill:#dfedff }
+      .h { font-size:25px; font-weight:700 }
+      .b { font-weight:700 }
+      .s { font-size:18px; fill:#465f79 }
+      .c { text-anchor:middle }
+      .r { text-anchor:end }
+      .blue { fill:#205ba4 }
+      .teal { fill:#006d61 }
+      .violet { fill:#6343a6 }
+      .panel { fill:#fff; stroke:#ccdaea; stroke-width:1.6 }
+      .line { fill:none; stroke:#4076b1; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; marker-end:url(#arrow) }
+      .setup { stroke-dasharray:6 6 }
+      .icon { fill:none; stroke:#285f9f; stroke-width:2.3; stroke-linecap:round; stroke-linejoin:round }
+    </style>
+    <linearGradient id="navy" x2="1" y2=".35"><stop stop-color="#102d52"/><stop offset="1" stop-color="#1c497e"/></linearGradient>
+    <marker id="arrow" markerWidth="11" markerHeight="11" refX="10" refY="5.5" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 11 5.5 0 11Z" fill="#4076b1"/></marker>
+    <g id="player">
+      <rect width="462" height="58" rx="10" fill="#fff" stroke="#b6dad5" stroke-width="1.5"/>
+      <path d="M119 10V48" stroke="#c5e1de" stroke-width="1.5"/>
+      <text x="181" y="36" class="c b teal">Player</text>
+      <text x="295" y="36" class="c b teal">Bag</text>
+      <text x="401" y="36" class="c b teal">Hero</text>
+      <g fill="#88bbb5"><circle cx="239" cy="29" r="3"/><circle cx="350" cy="29" r="3"/></g>
+    </g>
+  </defs>
+  <rect width="1200" height="1192" rx="22" fill="#f3f7fc"/>
+  <path d="M22 0H1178Q1200 0 1200 22V112H0V22Q0 0 22 0" fill="url(#navy)"/>
+  <text x="38" y="49" class="title">ActorRuntime · 节点架构</text>
+  <text x="40" y="87" class="light">Router 选择目标节点，ActorRuntime 在节点内选择实例，ExecutionGroup 保证组内串行。</text>
+  <rect x="1014" y="32" width="148" height="48" rx="24" fill="#284f7d" stroke="#92b4da"/>
+  <text x="1088" y="63" class="c b light">设计方案</text>
+
+  <!-- 启动装配与跨组请求分别进入目标进程。 -->
+  <rect x="32" y="140" width="554" height="178" rx="18" class="panel"/>
+  <g class="icon" transform="translate(60 161)">
+    <path d="M0 8 15 0 30 8 15 16ZM0 15 15 23 30 15M0 22 15 30 30 22"/>
+  </g>
+  <text x="104" y="185" class="h">Application · 启动装配</text>
+  <g fill="#edf4fe">
+    <rect x="58" y="209" width="134" height="52" rx="9"/>
+    <rect x="229" y="209" width="142" height="52" rx="9"/>
+    <rect x="408" y="209" width="152" height="52" rx="9"/>
+  </g>
+  <g class="c">
+    <text x="125" y="242" class="b blue">Service</text>
+    <text x="300" y="242" class="b blue">DI Scope</text>
+    <text x="484" y="242" class="b blue">ActorFactory</text>
+  </g>
+  <path d="M199 235H222" class="line"/>
+  <path d="M378 235H401" class="line"/>
+  <text x="309" y="295" class="c s">按服务解析依赖，工厂装配成功后统一安装。</text>
+
+  <rect x="614" y="140" width="554" height="178" rx="18" class="panel"/>
+  <g class="icon" transform="translate(642 161)">
+    <rect x="10" width="11" height="9" rx="2"/><path d="M15.5 9V15M5 21V15H26V21"/>
+    <rect x="0" y="21" width="10" height="9" rx="2"/><rect x="21" y="21" width="10" height="9" rx="2"/>
+  </g>
+  <text x="687" y="185" class="h">Router · 跨组选址</text>
+  <rect x="640" y="209" width="184" height="52" rx="9" fill="#edf4fe"/>
+  <rect x="874" y="209" width="268" height="52" rx="9" fill="#edf4fe"/>
+  <text x="732" y="242" class="c b blue">Registry 快照</text>
+  <path class="line" d="M832 235H865"/>
+  <text x="1008" y="242" class="c s b blue">Affinity / Balanced / Direct</text>
+  <text x="891" y="295" class="c s">本地直接分发，跨节点走 gRPC。同组跳过选址。</text>
+
+  <path class="line setup" d="M309 319V366"/>
+  <path class="line" d="M891 319V366"/>
+  <text x="326" y="350" class="s blue">安装工厂</text>
+  <text x="908" y="350" class="s blue">分发请求</text>
+
+  <!-- 一个进程统一管理本机承载的服务。 -->
+  <rect x="32" y="370" width="1136" height="792" rx="21" fill="#fff" stroke="#97b5d9" stroke-width="2"/>
+  <path d="M53 370H1147Q1168 370 1168 391V437H32V391Q32 370 53 370" fill="#e3effe"/>
+  <text x="61" y="413" class="h blue">ActorRuntime</text>
+  <text x="1140" y="411" class="r blue">每个进程一个，统一管理本机服务的 Actor 实例</text>
+
+  <text x="62" y="478" class="b">Actor 类型注册表</text>
+  <text x="1138" y="478" class="s r">按 Kind 查找所属服务、工厂和实例策略</text>
+  <rect x="60" y="495" width="1080" height="182" rx="12" fill="#f7f9fd" stroke="#dae4ef" stroke-width="1.5"/>
+  <path d="M60 539H1140M60 585H1140M60 631H1140" fill="none" stroke="#dae4ef" stroke-width="1.5"/>
+  <g class="s">
+    <text x="83" y="524" class="s b">Actor 类型</text><text x="365" y="524" class="s b">所属服务</text>
+    <text x="563" y="524" class="s b">创建工厂</text><text x="819" y="524" class="s b">策略与激活方式</text>
+  </g>
+  <g>
+    <text x="83" y="569">Player / Bag / Hero</text><text x="365" y="569">player</text>
+    <text x="563" y="569">PlayerGroupFactory</text><text x="819" y="569" class="b teal">Keyed · 按需激活</text>
+    <text x="83" y="615">Map</text><text x="365" y="615">map</text>
+    <text x="563" y="615">MapFactory</text><text x="819" y="615" class="b teal">Keyed · 显式创建</text>
+    <text x="83" y="661">Activity</text><text x="365" y="661">activity</text>
+    <text x="563" y="661">ActivityFactory</text><text x="819" y="661" class="b violet">Spread · 启动预建</text>
+  </g>
+  <path class="line" d="M323 678V716"/>
+  <path class="line" d="M877 678V716"/>
+
+  <!-- 左侧展示两个玩家的组，右侧展示一次 P2C 抽样。 -->
+  <rect x="60" y="720" width="526" height="311" rx="16" fill="#edf9f7" stroke="#a3d4cb" stroke-width="1.5"/>
+  <text x="87" y="761" class="h teal">Keyed · 按业务 ID 复用</text>
+  <text x="558" y="759" class="r b teal">Player</text>
+  <text x="87" y="795" class="s">每位玩家一个执行组，组内成员共享执行权。</text>
+  <use href="#player" x="92" y="818"/>
+  <use href="#player" x="92" y="889"/>
+  <text x="152" y="854" class="b c">10001</text>
+  <text x="152" y="925" class="b c">10002</text>
+  <text x="323" y="981" class="c teal b">玩家之间可并行，同一玩家串行执行</text>
+  <text x="323" y="1011" class="c s">玩家请求只在 Gateway 排队。</text>
+
+  <rect x="614" y="720" width="526" height="311" rx="16" fill="#f5f2ff" stroke="#d1c4ef" stroke-width="1.5"/>
+  <text x="641" y="761" class="h violet">Spread · 实例池分流</text>
+  <text x="1112" y="759" class="r b violet">Activity</text>
+  <text x="641" y="795" class="s">P2C 随机二选一，负载 = 执行中 + 排队中。</text>
+  <rect x="646" y="818" width="462" height="58" rx="10" fill="#fff" stroke="#d5cbed" stroke-width="1.5"/>
+  <rect x="646" y="889" width="462" height="58" rx="10" fill="#ebe4ff" stroke="#8e74cc" stroke-width="2"/>
+  <text x="667" y="854" class="b">实例 03</text>
+  <text x="667" y="925" class="b violet">实例 17</text>
+  <g fill="#b9a6e8">
+    <rect x="788" y="835" width="18" height="24" rx="3" fill="#6747ac"/>
+    <rect x="812" y="835" width="18" height="24" rx="3"/><rect x="836" y="835" width="18" height="24" rx="3"/>
+    <rect x="860" y="835" width="18" height="24" rx="3"/><rect x="884" y="835" width="18" height="24" rx="3"/>
+    <rect x="908" y="835" width="18" height="24" rx="3"/>
+    <rect x="788" y="906" width="18" height="24" rx="3" fill="#6747ac"/><rect x="812" y="906" width="18" height="24" rx="3"/>
+  </g>
+  <text x="1086" y="854" class="r s">负载 6</text>
+  <text x="1086" y="925" class="r b violet">负载 2 · 选中</text>
+  <text x="877" y="981" class="c b violet">每个实例独享执行组与 Mailbox</text>
+  <text x="877" y="1011" class="c s">适合可由任意副本处理的活动查询。</text>
+
+  <path d="M60 1055H1140" stroke="#d7e2ef" stroke-width="1.5"/>
+  <text x="62" y="1092" class="b blue">服务级限流</text>
+  <text x="208" y="1092">同一服务的执行组共享一个 Limiter，统一限制并发和总积压。</text>
+  <text x="62" y="1132" class="b blue">实例生命周期</text>
+  <text x="208" y="1132">按策略激活与回收，异常时隔离执行组，停服时先排空再释放依赖。</text>
+</svg>

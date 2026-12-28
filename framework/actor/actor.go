@@ -1,15 +1,19 @@
+// Package actor 管理节点内的 Actor 实例、执行组和同步调用，支持本地与跨节点分发。
 package actor
 
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/mimis-s/mote/framework/uid"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // MaxDepth 包含根调用，和 RPC 元数据的调用栈上限一致。
 const MaxDepth = 16
 
+// 调用、准入和生命周期错误。ErrMailboxFull 也可以通过 errors.Is(err, ErrBusy) 判断。
 var (
 	ErrInvalidRequest = errors.New("actor: invalid request")
 	ErrInactive       = errors.New("actor: context is inactive or in use")
@@ -17,7 +21,39 @@ var (
 	ErrDepth          = errors.New("actor: call depth exceeded")
 	ErrNotMember      = errors.New("actor: target is not an active group member")
 	ErrActorType      = errors.New("actor: unexpected actor type")
+
+	ErrBusy        = errors.New("actor: group or service busy")
+	ErrMailboxFull = fmt.Errorf("%w: mailbox full", ErrBusy)
+	ErrClosed      = errors.New("actor: group draining or closed")
+	ErrForbidden   = errors.New("actor: forbidden group call")
+	ErrPanic       = errors.New("actor: handler panicked")
+
+	ErrNotFound = errors.New("actor: unknown kind or inactive instance")
+	ErrExists   = errors.New("actor: group already exists")
 )
+
+// Ref 按值标识一个 Actor，创建引用不激活实例，也不绑定节点或连接。
+type Ref struct {
+	Kind string // Protobuf 服务全名。
+	ID   int64  // 业务实例编号，同一角色的不同 Actor 可以共用编号。
+}
+
+// Valid 在入口校验逻辑身份。是否有权调用该实例由执行组决定。
+func (r Ref) Valid() bool {
+	return r.ID > 0 && protoreflect.FullName(r.Kind).IsValid()
+}
+
+// TypedRef 供强类型引用嵌入。K 的零值提供固定的服务全名，实例只保存编号。
+type TypedRef[K interface{ ActorKind() string }] int64
+
+// Ref 展开为可比较的通用引用。
+func (r TypedRef[K]) Ref() Ref {
+	var kind K
+	return Ref{Kind: kind.ActorKind(), ID: int64(r)}
+}
+
+// Handler 仅在执行组持有执行权时同步调用，不得保存实例或上下文。
+type Handler func(instance any, ctx Context) error
 
 // Request 由已经取得执行权的入口提供。Members 只包含同组已激活实例，执行期间只读。
 // Run 不负责组间调度，调用方必须保证同一组不会并发进入两个根请求。
@@ -28,6 +64,7 @@ type Request struct {
 	RequestID int64       // 调用树共享编号，零值由 UID 组件分配。
 	CallID    int64       // 上游传入的本次调用编号，零值表示按需生成。
 	Members   map[Ref]any // 由执行组持有的实例表，成员身份按完整 Ref 匹配。
+	stack     []Ref       // 已校验的远端祖先，仅跨进程入口设置。
 }
 
 // Run 执行一次根请求。退出时清理执行环境，业务错误和 panic 交由调用方处理。

@@ -21,6 +21,12 @@ type Drainer interface {
 	Drain(context.Context) error
 }
 
+// Quiescer 在普通排空前封闭入口并等待仍持有服务依赖的任务。
+// 失败时应用保留整个作用域，后续 Stop 会重试，故实现必须幂等。
+type Quiescer interface {
+	Quiesce(context.Context) error
+}
+
 type step struct {
 	name      string        // 组件在容器中的名称，用于定位启停错误。
 	component Component     // 执行本步生命周期钩子的组件实例。
@@ -88,6 +94,18 @@ func startSteps(ctx context.Context, steps []step) (int, error) {
 		}
 	}
 	return len(steps), ctx.Err()
+}
+
+func quiesceSteps(ctx context.Context, steps []step) error {
+	for i := len(steps) - 1; i >= 0; i-- {
+		s := steps[i]
+		if q, ok := s.component.(Quiescer); ok {
+			if err := s.call(ctx, "Quiesce", q.Quiesce); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func drainSteps(ctx context.Context, steps []step) error {

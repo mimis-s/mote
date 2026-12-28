@@ -50,7 +50,7 @@ flowchart LR
 
 ### ActorRef 与 ActorContext
 
-已实现[引用、值类型上下文、本地执行组、邮箱和服务级并发控制](../../framework/actor/README.md)以及 [Router 节点选择](../../framework/router/README.md)。ActorRuntime 的按需激活与跨节点分发仍在规划中。
+已实现[引用、值类型上下文、本地执行组、邮箱和服务级并发控制](../../framework/actor/README.md)以及 [Router 节点选择](../../framework/router/README.md)。[ActorRuntime 节点架构图](../../framework/actor/docs/actor-runtime.svg)展示了启动装配与 Keyed、Spread 两种实例选择策略。接入见[注册与激活](../../framework/actor/README.md#注册与激活)。
 
 | 对象 | 保存什么 | 使用期限 |
 | --- | --- | --- |

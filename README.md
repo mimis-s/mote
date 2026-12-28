@@ -1,6 +1,6 @@
 # Mote
 
-Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号、服务发现、节点选路、gRPC 传输、Actor 执行组与邮箱调度。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。Actor 实例管理、MongoDB、网关、MQ 和 Phaser 客户端仍在设计中。
+Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号、服务发现、节点选路、gRPC 传输、Actor 实例管理、执行组与邮箱调度。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。MongoDB、网关、MQ 和 Phaser 客户端仍在设计中。
 
 ## 服务端分层架构
 
@@ -50,7 +50,8 @@ sequenceDiagram
 | 如何发布节点、查询服务和管理 MachineID 租约 | [Registry 接入与架构图](framework/registry/README.md) · [三种后端压测](framework/registry/README.md#三种后端压测) |
 | 如何复用 Player 节点、均衡活动请求和指定地图节点 | [Router 三种策略与接入](framework/router/README.md) · [选址压测](framework/router/README.md#选址压测) |
 | 如何接入 gRPC、判断调用结果和批量推送 | [RPC 接入与熔断](framework/transport/rpc/README.md) · [网关推送](framework/transport/rpc/README.md#网关推送) |
-| 如何调度 Actor、隔离服务额度并处理背压 | [Actor 接入](framework/actor/README.md) · [执行组与邮箱架构图](framework/actor/execution-group.svg) · [MMO 压测](framework/actor/README.md#mmo-调度与背压压测) |
+| 如何注册 Actor、复用玩家执行组和分流公共服务请求 | [ActorRuntime 架构图](framework/actor/docs/actor-runtime.svg) · [注册与激活](framework/actor/README.md#注册与激活) · [Runtime 压测](framework/actor/docs/benchmarks.md#runtime-压测) |
+| 如何调度 Actor、隔离服务额度并处理背压 | [执行组与邮箱架构图](framework/actor/docs/execution-group.svg) · [MMO 压测](framework/actor/docs/benchmarks.md#mmo-调度与背压压测) |
 | 为什么这样设计 | [服务端设计问答](docs/server/summary.md) |
 
 使用 Go 1.22 或更高版本，在仓库根目录运行 `go test ./...`。并发检查用 `go test -race ./...`。

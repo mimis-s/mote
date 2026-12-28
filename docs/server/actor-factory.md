@@ -2,7 +2,7 @@
 
 [启服方案](startup.md) · [设计问答](summary.md)
 
-**设计草案，附独立验证示例。** DI 和 App 已支持[服务选择与依赖登记](../../framework/app/README.md#注册和选择服务)。Actor 类型注册、工厂装配和 ActorRuntime 仍在规划中。
+**已实现。** 当前接口使用 `actor.Register`、`actor.Definition` 和 `actor.Factory`，见 [ActorRuntime 注册与激活](../../framework/actor/README.md#注册与激活)。下文保留早期设计与独立验证示例，接口以运行时 README 为准。
 
 ## Service、DI Scope 与 ActorFactory
 
@@ -27,7 +27,7 @@
 
 服务的 `Register` 方法负责登记声明，泛型函数 `actor.Register` 负责生成某一类 Actor 的装配函数。服务名 `player` 用于部署和关闭分组，Protobuf 服务全名 `mote.cluster.v1.PlayerActor` 用于寻址。调用节点需要知道目标类型的服务归属和执行组规则，只有承载该服务的节点才安装对应工厂。
 
-ActorRuntime 按 `Kind` 查工厂，按 `(Kind, ID)` 查实例。同一实例的并发激活应合并为一次，初始化成功后才允许收消息。激活失败要释放激活占位并向等待者报告错误。
+ActorRuntime 按 `Kind` 查所属执行组和工厂。Keyed 按组类型与业务编号复用实例，同一组并发激活只执行一次，失败后释放占位并通知等待者。Spread 按槽位预建独立公共实例，逻辑业务编号来自当前请求。
 
 下文的 `id string`、`Receive(msg any)` 和 `Resolver.Fill` 仅用于独立验证工厂。正式设计采用 [int64 实例 ID](architecture.md#actorref-与-actorcontext) 和[强类型方法](../protocol.md#actor-调用接口生成)。当前 DI 的 `Inject` 调用目标的 `Constructor`。
 

@@ -72,7 +72,7 @@ flowchart TD
 
 ### RPC 熔断与批量发送
 
-跨 Pod 使用[已实现的 RPC 传输组件](../../framework/transport/rpc/README.md)。借鉴 Host 配套 Actor 库的出站拦截器和按需取批策略，连接复用、传输缓冲及网络写入交给 gRPC。Mote 只在网关推送层自动合并 Protobuf 消息。后续 ActorRuntime 负责同进程执行组准入与远端选址，Gateway 负责校验会话和恢复快照。
+跨 Pod 使用[已实现的 RPC 传输组件](../../framework/transport/rpc/README.md)。连接复用、传输缓冲及网络写入交给 gRPC。Mote 只在网关推送层自动合并 Protobuf 消息。[Runtime.Route 和 Receive](../../framework/actor/README.md#请求分发) 负责选址、传递调用栈和目标执行组准入。业务适配器仍须验证对端身份、调用权限和业务代次。
 
 #### 出站拦截器与投递结果
 

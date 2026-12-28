@@ -2,20 +2,11 @@ package actor
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
-)
-
-var (
-	ErrBusy        = errors.New("actor: group or service busy")
-	ErrMailboxFull = fmt.Errorf("%w: mailbox full", ErrBusy)
-	ErrClosed      = errors.New("actor: group draining or closed")
-	ErrForbidden   = errors.New("actor: forbidden group call")
-	ErrPanic       = errors.New("actor: handler panicked")
 )
 
 // Role 决定执行组的准入方式和允许的跨组方向。
@@ -38,15 +29,19 @@ type GroupConfig struct {
 
 // ExecutionGroup 只在准入和交接时持锁。permit 非空表示执行权已被占用。
 type ExecutionGroup struct {
-	key     Ref           // 组身份，不依赖节点地址。
-	role    Role          // 组的调用权限。
-	members map[Ref]any   // 组内只读成员表。
-	limiter *Limiter      // 所属服务的共享限制器。
-	mu      sync.Mutex    // 保护执行权、邮箱、排空状态和统计。
-	permit  *atomic.Int64 // 当前占用的服务额度，同时代表运行状态。
-	box     *Mailbox      // 仅排队模式持有。
-	drained chan struct{} // 非空即停止新准入，最后一个消费者退出时关闭。
-	stats   GroupStats    // 当前组累计计数。
+	key       Ref           // 组身份，不依赖节点地址。
+	role      Role          // 组的调用权限。
+	members   map[Ref]any   // 组内只读成员表。
+	limiter   *Limiter      // 所属服务的共享限制器。
+	mu        sync.Mutex    // 保护执行权、邮箱、排空状态和统计。
+	permit    *atomic.Int64 // 当前占用的服务额度，同时代表运行状态。
+	box       *Mailbox      // 仅排队模式持有。
+	drained   chan struct{} // 非空即停止新准入，最后一个消费者退出时关闭。
+	stats     GroupStats    // 当前组累计计数。
+	spread    any           // 池化组唯一成员，业务身份取自本次请求。
+	load      atomic.Int64  // 池化组运行中和排队总数，负数表示入口已关闭。
+	clock     *atomic.Int64 // 空闲回收使用的节点运行秒数。
+	idleSince int64         // 上一次进入空闲状态的秒数，受组锁保护。
 }
 
 func NewExecutionGroup(l *Limiter, cfg GroupConfig) (*ExecutionGroup, error) {
@@ -117,8 +112,8 @@ func (g *ExecutionGroup) Call(c Context, target Ref, handle func(Context) error)
 	if err := c.Err(); err != nil {
 		return err
 	}
-	if e.base+e.depth >= MaxDepth {
-		return ErrDepth
+	if err := e.checkTarget(target); err != nil {
+		return err
 	}
 	for p := e; p != nil; p = p.previous {
 		if p.group.key == g.key {
@@ -126,17 +121,22 @@ func (g *ExecutionGroup) Call(c Context, target Ref, handle func(Context) error)
 		}
 	}
 	from := e.group.role
-	if !(from == Gateway && g.role == Player || (from == Player || from == Public) && g.role == Public) {
+	if !allowed(from, g.role) {
 		return ErrForbidden
 	}
 	req := Request{Self: target, Caller: e.current().self, Origin: e.request.Origin, RequestID: e.request.RequestID}
 	return g.dispatch(message{ctx: c.parent, req: req, handle: handle, previous: e}, false, from != Player)
 }
 
+func allowed(from, to Role) bool {
+	return from == Gateway && to == Player || (from == Player || from == Public) && to == Public
+}
+
 type message struct {
 	ctx      context.Context     // 根请求的真实截止时间和取消信号。
 	req      Request             // 进入目标组时的请求身份。
 	handle   func(Context) error // 在取得组执行权后调用的业务入口。
+	invoke   Handler             // 运行时入口，取得执行权后才读取实例。
 	previous *execution          // 同步等待中的上游调用路径。
 }
 
@@ -151,7 +151,15 @@ func (g *ExecutionGroup) execute(m message) (err error, fault, skipped bool) {
 	if err := m.ctx.Err(); err != nil {
 		return err, false, true
 	}
-	return run(m.ctx, &m.req, m.handle, g, m.previous), false, false
+	handle := m.handle
+	if invoke := m.invoke; invoke != nil {
+		instance := g.spread
+		if instance == nil {
+			instance = g.members[m.req.Self]
+		}
+		handle = func(c Context) error { return invoke(instance, c) }
+	}
+	return run(m.ctx, &m.req, handle, g, m.previous), false, false
 }
 
 // Drain 封闭入口并等待已接收的消息。调用方超时不提前释放仍在执行的组。
@@ -165,6 +173,9 @@ func (g *ExecutionGroup) Drain(ctx context.Context) error {
 	g.mu.Lock()
 	if g.drained == nil {
 		g.drained = make(chan struct{})
+		if g.spread != nil {
+			g.load.Store(-1)
+		}
 		if g.permit == nil {
 			close(g.drained)
 		}
@@ -177,6 +188,18 @@ func (g *ExecutionGroup) Drain(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// 入口检查与空闲封闭使用同一把组锁。查到旧指针的请求仍须通过 submit。
+func (g *ExecutionGroup) tryDrainIdle(cutoff int64) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.drained != nil || g.permit != nil || g.idleSince > cutoff {
+		return false
+	}
+	g.drained = make(chan struct{})
+	close(g.drained)
+	return true
 }
 
 // GroupStats 可在业务运行期间读取，无需持有执行权。

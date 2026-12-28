@@ -2,7 +2,7 @@
 
 [应用启停实现](../../framework/app/README.md) · [Actor 工厂](actor-factory.md) · [单点与集群](deployment.md) · [比赛回放](replay.md)
 
-**以下为设计草案。** 节点和服务的启停、[发号与服务发现](../../framework/registry/README.md#启停和故障处理)已经实现。`mote start` 命令入口、Actor 装配和业务准入仍在规划中。各包用法见[已实现的组件](../../README.md#已实现的组件)。
+**以下为设计草案。** 节点和服务的启停、[发号与服务发现](../../framework/registry/README.md#启停和故障处理)、[Actor 装配](../../framework/actor/README.md#注册与激活)已经实现。`mote start` 命令入口和业务准入仍在规划中。各包用法见[已实现的组件](../../README.md#已实现的组件)。
 
 ## 一个进程，一个节点
 
