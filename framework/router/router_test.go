@@ -113,6 +113,38 @@ func TestStandalone(t *testing.T) {
 	}
 }
 
+func TestCacheLoadSelection(t *testing.T) {
+	base, _ := setup(t, 1, nil)
+	cache := rpc.NewClientCache(base.reg, rpc.Policy{})
+	defer cache.Close()
+	withCache := di.Optional[*rpc.ClientCache]{Value: cache}
+	r, err := (factory{}).Constructor(base.reg, di.Optional[LoadFunc]{}, withCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 冷节点可以选中，抽样阶段即使没有拨号凭证也不会创建连接。
+	if got, err := r.Select(Request{Service: "activity"}); err != nil || got.Local {
+		t.Fatal(got, err)
+	}
+	if err := cache.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Select(Request{Service: "activity"}); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("关闭后仍选中了远端节点", err)
+	}
+	if got, err := r.Select(Request{Service: "player"}); err != nil || !got.Local {
+		t.Fatal("本地路由受远端缓存影响", got, err)
+	}
+	load := di.Optional[LoadFunc]{Value: func(Route, string) (int64, bool) { return 0, true }}
+	override, err := (factory{}).Constructor(base.reg, load, withCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = override.Select(Request{Service: "activity"}); err != nil {
+		t.Fatal("显式负载函数未生效", err)
+	}
+}
+
 func TestIdentityAndAffinity(t *testing.T) {
 	var unavailable bool
 	r, _ := setup(t, 1, func(route Route, method string) (int64, bool) {

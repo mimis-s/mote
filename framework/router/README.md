@@ -52,22 +52,21 @@ world, err := r.Select(router.Request{Service: "map", Policy: router.Direct, Nod
 
 ## 负载与熔断
 
-默认只看目录，所有节点视为等负载。要参与负载比较，在构建应用前用 `b.Add(di.Supply(router.LoadFunc(load)))` 注入并发安全的负载查询函数。例如调用方已有本地计数和 RPC 客户端时，可以这样接入。
+只登记 Registry 时所有候选节点视为等负载。通过 [rpc.RegisterClientCache](../transport/rpc/README.md#clientcache-复用远端连接) 接入缓存后，本地负载默认记为零，远端自动读取 `cache.Load`。选址不创建连接，未访问的目标视为零负载并允许尝试。
+
+若还要使用本地计数，可显式注入 `router.LoadFunc` 覆盖默认行为。例如已持有缓存和本地计数时，可以这样构造查询函数。
 
 ```go
-func load(route router.Route, method string) (int64, bool) {
+load := router.LoadFunc(func(route router.Route, method string) (int64, bool) {
     if route.Local {
         return localInFlight.Load(), true
     }
-    // 按进程身份、代次和地址查已有连接，选址阶段不拨号。
-    if client, ok := clients.Lookup(route.Target); ok {
-        return client.RouteLoad(method)
-    }
-    return 0, true
-}
+    return cache.Load(route.Target, method)
+})
+b.Add(di.Supply(load))
 ```
 
-`localInFlight` 和 `clients` 由调用方维护。[Client.RouteLoad](../transport/rpc/client.go) 读取本客户端到该节点的在途一元请求总量，并按方法判断熔断。已关闭、并发额度耗尽、冷却中或已有半开探测在途的客户端暂时不可选。选址不预占额度，最终由实际调用完成准入。
+[Client.RouteLoad](../transport/rpc/client.go) 读取本客户端到该节点的在途一元请求总量，并按方法判断熔断。已关闭、并发额度耗尽、冷却中或已有半开探测在途的客户端暂时不可选。选址不预占额度，最终由实际调用完成准入。
 
 Balanced 随机抽取两个不同节点，选在途请求更少的一个。两者相差不超过 1 时优先本地。遇到不可用节点时沿目录补选，每个节点最多检查一次。只有一个可用节点就选它。正常只访问两个候选，全部不可用时需扫描整组。
 

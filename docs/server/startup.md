@@ -15,7 +15,7 @@ mote start --mode cluster --services gateway
 mote start --mode cluster --services player,world
 ```
 
-单点默认启用全部服务。集群使用同一镜像，`app.NewBuilderFromArgs` 把 `--services player,world` 映射为 `WithServices("player", "world")`。Builder 根据 `Name` 选择服务，调用 `Register` 登记各自的依赖与配置段。后续每个进程共用一个 ActorRuntime，各服务再登记自己的 Actor 类型。详见[注册、装配与激活关系图](actor-factory.md)。
+单点默认启用全部服务。集群使用同一镜像，`app.NewBuilderFromArgs` 把 `--services player,world` 映射为 `WithServices("player", "world")`。Builder 收集全部服务的可选声明，只为启用的服务创建作用域、调用 `Register` 并装配本地工厂。每个进程的 ActorRuntime 根据声明生成逻辑路由表。详见[服务声明与路由](../../framework/actor/README.md#注册与激活)。
 
 | 服务分组 | 登记的业务类型示例 |
 | --- | --- |

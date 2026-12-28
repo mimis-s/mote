@@ -3,23 +3,28 @@ package actor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/mimis-s/mote/framework/app"
 	"github.com/mimis-s/mote/framework/di"
 	"github.com/mimis-s/mote/framework/router"
+	"github.com/mimis-s/mote/framework/transport/rpc"
 )
 
 // Runtime 在节点构建时填充类型表，运行期只读。不同服务的实例与并发额度相互隔离。
 type Runtime struct {
-	kinds    map[string]*table  // 任一成员类型均可直接找到所属组。
-	services []*serviceRuntime  // 已选中的服务，供轮询使用。
-	router   *router.Router     // 可选的跨节点选址组件。
-	seconds  atomic.Int64       // 自启动以来经过的真实秒数。
-	cancel   context.CancelFunc // 取消节点唯一的回收协程。
-	wg       sync.WaitGroup     // 等待回收结束。
+	routes   map[string]RouteInfo // 全部声明的逻辑路由，不持有节点地址或远端工厂。
+	kinds    map[string]*table    // 任一成员类型均可直接找到所属组。
+	services []*serviceRuntime    // 已选中的服务，供轮询使用。
+	router   *router.Router       // 可选的跨节点选址组件。
+	clients  *rpc.ClientCache     // 本机共享的远端连接，选到远端才使用。
+	seconds  atomic.Int64         // 自启动以来经过的真实秒数。
+	cancel   context.CancelFunc   // 取消节点唯一的回收协程。
+	wg       sync.WaitGroup       // 等待回收结束。
 }
 
 type serviceRuntime struct {
@@ -34,8 +39,44 @@ type serviceRuntime struct {
 	done    chan struct{} // 在途调用和维护操作已经结束。
 }
 
-func (r *Runtime) Constructor(routes di.Optional[*router.Router]) { r.router = routes.Value }
-func (r *Runtime) Init(context.Context) error                     { return nil }
+// RouteInfo 只描述目标服务和默认策略。每次调用仍由 Router 从注册中心选择实际节点。
+type RouteInfo struct {
+	Service string        // 声明该类型的逻辑服务名。
+	Policy  router.Policy // 该服务的默认节点选择策略。
+}
+
+func (r *Runtime) Constructor(routes di.Optional[*router.Router], services di.Optional[app.Declarations], clients di.Optional[*rpc.ClientCache]) error {
+	r.router = routes.Value
+	r.clients = clients.Value
+	r.routes = make(map[string]RouteInfo)
+	return services.Value.Range(func(name string, meta any) error {
+		d, ok := meta.(routeDeclaration)
+		if !ok {
+			return nil
+		}
+		for _, kind := range d.kinds {
+			if prev, exists := r.routes[kind]; exists {
+				return fmt.Errorf("actor: duplicate kind %s in %s and %s", kind, prev.Service, name)
+			}
+			r.routes[kind] = RouteInfo{Service: name, Policy: d.policy}
+		}
+		return nil
+	})
+}
+
+// LookupRoute 按类型读取静态路由。服务停服只撤下节点，不改变类型归属。
+func (r *Runtime) LookupRoute(kind string) (RouteInfo, bool) {
+	info, ok := r.routes[kind]
+	if !ok {
+		// 兼容通过 Register 手动装配的本地服务。
+		if t := r.kinds[kind]; t != nil {
+			return RouteInfo{Service: t.service.name, Policy: router.Balanced}, true
+		}
+	}
+	return info, ok
+}
+
+func (r *Runtime) Init(context.Context) error { return nil }
 
 func (r *Runtime) Start(context.Context) error {
 	ctx, cancel := context.WithCancel(context.Background())

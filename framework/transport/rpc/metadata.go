@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -75,7 +76,8 @@ func CanReroute(err error) bool {
 // Reject 只供已认证的服务端在进入业务前返回。
 func Reject(code codes.Code, reason string) error {
 	switch code {
-	case codes.PermissionDenied, codes.ResourceExhausted, codes.InvalidArgument, codes.FailedPrecondition, codes.Unavailable:
+	case codes.PermissionDenied, codes.ResourceExhausted, codes.InvalidArgument, codes.FailedPrecondition,
+		codes.Unavailable, codes.NotFound, codes.AlreadyExists, codes.Internal:
 	default:
 		code = codes.FailedPrecondition
 	}
@@ -87,15 +89,40 @@ func Reject(code codes.Code, reason string) error {
 	return marked.Err()
 }
 
+func rejection(detail any) bool {
+	info, ok := detail.(*errdetails.ErrorInfo)
+	return ok && info.Domain == rejectionDomain && info.Reason == "NOT_EXECUTED"
+}
+
+// AfterDispatch 用于已经进入业务的服务端。下游未执行不能证明本次调用未执行。
+// 仅剥离下游的拒绝标记，保留业务状态码和其他详情。
+func AfterDispatch(err error) error {
+	st, ok := status.FromError(err)
+	if !ok || st == nil {
+		return err
+	}
+	details := st.Details()
+	if !slices.ContainsFunc(details, rejection) {
+		return err
+	}
+	p := st.Proto()
+	kept := p.Details[:0]
+	for i, d := range details {
+		if !rejection(d) {
+			kept = append(kept, p.Details[i])
+		}
+	}
+	p.Details = kept
+	return status.FromProto(p).Err()
+}
+
 func classify(err error) (Stage, outcome) {
 	if err == nil {
 		return Completed, healthy
 	}
 	s := status.Convert(err)
-	for _, d := range s.Details() {
-		if info, ok := d.(*errdetails.ErrorInfo); ok && info.Domain == rejectionDomain && info.Reason == "NOT_EXECUTED" {
-			return NotExecuted, ignored
-		}
+	if slices.ContainsFunc(s.Details(), rejection) {
+		return NotExecuted, ignored
 	}
 	switch s.Code() {
 	case codes.InvalidArgument, codes.NotFound, codes.AlreadyExists, codes.FailedPrecondition, codes.OutOfRange, codes.PermissionDenied, codes.Unauthenticated, codes.Aborted, codes.Unimplemented:

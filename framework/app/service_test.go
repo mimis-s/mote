@@ -190,3 +190,82 @@ func TestServiceStartRollback(t *testing.T) {
 	checkEvents(t, events, "db.init", "db.start", "player.init", "player.start",
 		"world.init", "world.start", "world.stop", "player.stop", "db.stop")
 }
+
+type declaringService struct {
+	testService                                 // 复用普通服务的作用域登记。
+	declare     func() (app.Declaration, error) // 模拟每次构建时收集元数据。
+}
+
+func (s declaringService) Declare() (app.Declaration, error) { return s.declare() }
+
+func TestDeclarationBeforeServiceScopes(t *testing.T) {
+	var events []string
+	var local *di.Container
+	service := func(name string) app.Service {
+		return declaringService{testService{name, func(scope *di.Container) error {
+			events = append(events, name+".register")
+			local = scope
+			return scope.Add(di.Supply(name))
+		}}, func() (app.Declaration, error) {
+			events = append(events, name+".declare")
+			return app.Declaration{Metadata: name, Register: func(scope *di.Container) error {
+				if scope != local {
+					return errors.New("装配必须复用服务作用域")
+				}
+				events = append(events, name+".bind")
+				return nil
+			}}, nil
+		}}
+	}
+	a, err := app.NewBuilder().AddService(service("gateway"), testService{name: "plain"}, service("player")).
+		WithServices("gateway").Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Stop(context.Background())
+	checkEvents(t, events, "gateway.declare", "player.declare", "gateway.register", "gateway.bind")
+	all, err := di.Resolve[app.Declarations](local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	err = all.Range(func(name string, meta any) error {
+		if name != meta {
+			return errors.New("丢失声明元数据")
+		}
+		names = append(names, name)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEvents(t, names, "gateway", "player")
+}
+
+func TestDeclarationFailure(t *testing.T) {
+	failure := errors.New("声明失败")
+	for _, phase := range []string{"error", "panic", "bind"} {
+		t.Run(phase, func(t *testing.T) {
+			registered := false
+			gateway := testService{"gateway", func(*di.Container) error { registered = true; return nil }}
+			player := declaringService{testService{name: "player"}, func() (app.Declaration, error) {
+				switch phase {
+				case "panic":
+					panic(failure)
+				case "bind":
+					return app.Declaration{Register: func(*di.Container) error { return failure }}, nil
+				default:
+					return app.Declaration{}, failure
+				}
+			}}
+			b := app.NewBuilder().AddService(gateway, player)
+			if phase != "bind" {
+				b.WithServices("gateway")
+			}
+			a, err := b.Build()
+			if a != nil || err == nil || !strings.Contains(err.Error(), "player") || !strings.Contains(err.Error(), failure.Error()) || registered != (phase == "bind") {
+				t.Fatalf("未正确隔离声明错误 %v %v", err, registered)
+			}
+		})
+	}
+}

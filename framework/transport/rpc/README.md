@@ -59,7 +59,40 @@ rpc:
 
 ## 接入节点
 
-一个目标进程及其启动代次共享一个 `Client`，由持有连接的上层管理生命周期。使用注册中心快照中的 `InstanceID`、`Generation` 和 `Endpoint` 构造 `Target`。代次变化时关闭旧连接，重新解析归属。框架不自动切换有状态服务的副本。
+### ClientCache 复用远端连接
+
+在已登记 Registry 的节点上，用 [ClientCache](cache.go) 按需获取共享客户端。节点级 DI 持有缓存并在停服时关闭它。服务通过构造器注入 `*rpc.ClientCache`。
+
+```go
+rpc.RegisterFromConfig(b) // 可选，省略时使用默认策略
+rpc.RegisterClientCache(b, rpc.Policy{}, grpc.WithTransportCredentials(clientCreds))
+router.Register(b)
+```
+
+在 `Runtime.Route` 的远程回调中，沿用收到的上下文和 Router 选中的 `registry.Target`。下面的 `pb` 表示业务的标准 gRPC 生成包，`req` 和 `resp` 由外层调用持有。
+
+```go
+remote := func(ctx context.Context, target registry.Target) error {
+    client, err := cache.Get(ctx, target)
+    if err != nil {
+        return err
+    }
+    resp, err = pb.NewPlayerActorClient(client.Conn()).Login(ctx, req)
+    return err
+}
+```
+
+- **共享范围**　同一 `MachineID + InstanceID + Generation + Endpoint` 共用一个 Client。多个服务共享连接池和并发额度，熔断默认按方法隔离。调用方不要对缓存返回的 Client 调用 `Close`。
+- **首次访问**　同一目标的并发请求共享一次创建。等待者可单独取消，创建任务沿用 RPC 超时上限。默认 gRPC 非阻塞拨号，首次请求仍可能等待网络连接。失败的创建不会缓存。
+- **负载查询**　`cache.Load(target, method)` 只读已有负载。未创建连接时返回零负载并允许尝试。本地路由跳过缓存，纯单点运行不会启动回收协程。
+- **失效与回收**　`Get` 和新连接发布前都检查本机 Registry 快照。首次访问远端后每 5 秒扫描已创建的客户端，移除下线、换代或地址变更的连接。目录暂不可用时保留连接并拒绝新获取。短暂断线由 gRPC 重连。
+- **关闭边界**　`cache.Remove(target)` 可主动移除指定身份。移除时直接关闭连接，可能中断在途调用。结果为 `Unknown` 时禁止自动重放。使用长流的服务应先排空推送，再退出。手动创建 `rpc.NewClientCache` 时由创建者负责 `Close`。
+
+[缓存并发与换代测试](cache_test.go) · [Actor 远程调用回环](../../actor/dispatch_test.go) · [Router 选址](../../router/README.md)
+
+### 服务端与独立拨号
+
+若需要单独管理连接，可从注册中心快照中的 `InstanceID`、`Generation` 和 `Endpoint` 构造 `rpc.Target`，直接调用 `rpc.Dial`。调用方负责关闭独立客户端。
 
 ```go
 // 服务端由启动层提供本节点身份、传输凭证和授权函数。

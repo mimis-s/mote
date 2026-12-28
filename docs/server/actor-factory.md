@@ -2,7 +2,7 @@
 
 [启服方案](startup.md) · [设计问答](summary.md)
 
-**已实现。** 当前接口使用 `actor.Register`、`actor.Definition` 和 `actor.Factory`，见 [ActorRuntime 注册与激活](../../framework/actor/README.md#注册与激活)。下文保留早期设计与独立验证示例，接口以运行时 README 为准。
+**已实现。** 集群和单点都推荐使用 `actor.Declare`、`actor.Definition` 和 `actor.Factory`，见 [ActorRuntime 注册与激活](../../framework/actor/README.md#注册与激活)。仅手动装配本地作用域时可继续使用 `actor.Register`。文末保留早期独立验证示例，接口以运行时 README 为准。
 
 ## Service、DI Scope 与 ActorFactory
 
@@ -10,9 +10,9 @@
 
 [查看 SVG 原图](service-assembly.svg) · [DI 容器](../../framework/di/README.md) · [应用启停](../../framework/app/README.md)
 
-1. **按服务登记。** 轻量级 ApplicationBuilder 选中 `PlayerService` 后，通过 `Name` 取得 `player`，为它分配服务作用域。调用 `Register` 时，依赖声明写入该作用域，Actor 类型、所属服务和工厂装配函数写入注册表。重复服务名或重复的 Actor 类型在构建时拒绝。Service 自身没有邮箱和启停钩子。
+1. **收集声明。** Builder 从 `Name` 取得服务名，对全部实现 `Declare` 的服务收集静态信息。ActorRuntime 以 Kind 为键，记录所属服务和默认路由。只有本机启用的服务才创建作用域，调用 `Register` 登记依赖并装配声明中的工厂。重复服务名或重复的 Actor 类型会使构建失败。
 2. **在所属作用域装配。** 节点构建共享依赖后，装配函数从 `player` 解析 `PlayerStore` 和 `PlayerCache`。存储实现可继承节点的 MongoDB 客户端。装配好的 `PlayerFactory` 只捕获只读的 `PlayerDeps`，不保存容器。每个服务可以登记多种 Actor，例如比赛服务同时登记比赛和回放工厂。
-3. **统一安装。** 所有工厂装配成功后，应用把工厂表和服务归属交给节点级 ActorRuntime，再开放业务。节点级运行时无需在自己的构造器中反向查找服务依赖。任一工厂装配失败，整批工厂都不发布。
+3. **发布服务。** 全部组件启动成功后，应用向 Registry 发布本机启用的服务名。节点级运行时无需在自己的构造器中反向查找服务依赖。任一工厂装配失败，应用回滚启动。
 4. **按实例激活。** Gateway 从玩家邮箱取出消息后调用 Player Pod。玩家 10001 的首条消息触发工厂创建实例。玩家 10002 复用同一个工厂，拥有独立的状态和执行组。同一玩家的多个 Actor 在组内直接调用，详见[玩家归属与执行](deployment.md#登录与离线处理)。
 5. **按服务退出。** 停止 `player` 时，先拒绝新业务和新激活，等待在途任务完成，回收该服务的实例，再移除工厂，最后关闭服务作用域。DI 只能追踪 `Inject` 和 `Use` 的执行，运行时必须先释放工厂和 Actor 对共享依赖的引用。
 
@@ -20,12 +20,12 @@
 
 | 阶段 | 输入与输出 | 执行次数 |
 | --- | --- | --- |
-| 声明 | `Register[PlayerActor, PlayerDeps]()` 返回一份注册描述 | 每个选中的 Actor 类型登记一次 |
-| 装配 | `reg(resolver)` 解析共享依赖并返回一个 `Factory` | 每份注册在节点启动时装配一次 |
-| 激活 | `factory(id)` 创建新实例并调用 `Init` | 每次实际激活或重建一次 |
+| 声明 | `Declare` 返回路由元数据和本地装配函数 | 每次构建对所有声明服务各调用一次 |
+| 装配 | 从服务作用域解析共享依赖并绑定工厂 | 仅启用的服务在启动时装配 |
+| 激活 | 工厂按业务 ID 或实例池槽号创建实例 | 每次实际激活或重建一次 |
 | 运行 | 执行组串行分发消息 | 每条消息直接使用现有实例 |
 
-服务的 `Register` 方法负责登记声明，泛型函数 `actor.Register` 负责生成某一类 Actor 的装配函数。服务名 `player` 用于部署和关闭分组，Protobuf 服务全名 `mote.cluster.v1.PlayerActor` 用于寻址。调用节点需要知道目标类型的服务归属和执行组规则，只有承载该服务的节点才安装对应工厂。
+服务名 `player` 用于部署和关闭分组，Protobuf 服务全名 `mote.cluster.v1.PlayerActor` 用于寻址。调用节点通过 `Runtime.LookupRoute` 获取逻辑服务名和默认选址策略，目标节点负责选择执行组及实例。
 
 ActorRuntime 按 `Kind` 查所属执行组和工厂。Keyed 按组类型与业务编号复用实例，同一组并发激活只执行一次，失败后释放占位并通知等待者。Spread 按槽位预建独立公共实例，逻辑业务编号来自当前请求。
 

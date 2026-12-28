@@ -59,6 +59,8 @@ func buildPlayerNode() (*app.Application, error) {
 示例中的 `MongoPool`、`PlayerStore` 和 `WorldService` 由业务实现。`PlayerStore.Constructor` 可以直接接收节点共享的 `*MongoPool`。`world` 未选中，应用不会调用它的 `Register`，也不会为它创建作用域。
 
 - `AddService` 可分批登记可用服务。名称必须唯一、非空，不能包含逗号或首尾空白。
+- 服务可选实现 `Declare() (app.Declaration, error)`。清单校验后，Builder 在创建任何服务作用域之前收集全量声明，每次构建只调用一次。这里仅描述服务，不做 I/O 或构造依赖。节点组件可通过 `app.Declarations.Range` 读取静态信息。
+- 仅启用的服务会依次执行 `Service.Register` 和声明携带的装配函数，两者共享同一个 Scope。[Actor 服务示例](../actor/README.md#注册与激活) 展示了如何在 Gateway 查到 Player 的路由，同时只在 Player 节点装配工厂。
 - `WithServices` 每次替换启用清单。单点省略时启用全部，集群必须指定。显式空清单、重复选择或未知名称都会在调用任何 `Register` 前报错。
 - `Build` 按 `AddService` 顺序为选中的服务创建独立作用域并调用 `Register`，清单顺序不影响启动顺序。服务可覆盖节点的同类型依赖，其他服务仍使用节点默认值。
 - `Register` 只声明依赖。登记失败时，`Build` 返回服务名和原始错误，此时尚未执行构造方法。`Name` 或 `Register` 发生 panic 也会返回构建错误，分别用登记序号或服务名定位。

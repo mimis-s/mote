@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"time"
 
+	"github.com/mimis-s/mote/framework/app"
 	"github.com/mimis-s/mote/framework/di"
+	"github.com/mimis-s/mote/framework/router"
 )
 
 type Strategy uint8
@@ -74,27 +77,56 @@ func Factory[T, D any](kind string, create func(context.Context, int64, *D) (*T,
 		}}
 }
 
-// Register 在服务的 Register 末尾调用一次，节点需注册 di.Single[*Runtime]()。
-func Register(scope *di.Container, defs ...Definition) error {
-	if scope == nil || len(defs) == 0 {
-		return ErrInvalidRequest
+type routeDeclaration struct {
+	policy router.Policy // 同一服务所有成员的默认选址策略。
+	kinds  []string      // 只保留类型名，未启用的服务无需持有工厂。
+}
+
+// Declare 供服务的 Declare 方法返回。只检查静态定义，启用时才登记本地工厂。
+func Declare(policy router.Policy, defs ...Definition) (app.Declaration, error) {
+	if len(defs) == 0 || policy > router.Direct {
+		return app.Declaration{}, ErrInvalidRequest
 	}
-	reg := registration{scope: scope, defs: make([]Definition, len(defs))}
-	seen := make(map[reflect.Type]bool)
-	var providers []di.Provider
+	meta := routeDeclaration{policy: policy}
+	defs = slices.Clone(defs)
 	for i, d := range defs {
 		if len(d.Members) == 0 || d.Role < Gateway || d.Role > Public || d.Strategy > Spread ||
 			d.IdleTimeout < 0 || d.IdleTimeout > 0 && d.Explicit ||
 			d.Strategy == Keyed && d.PoolSize != 0 ||
 			d.Strategy == Spread && (d.Role != Public || d.PoolSize <= 0 || d.Explicit || d.IdleTimeout != 0 || len(d.Members) != 1) {
-			return fmt.Errorf("actor: invalid definition %d in %s: %w", i, scope.Name(), ErrInvalidRequest)
+			return app.Declaration{}, fmt.Errorf("actor: invalid definition %d: %w", i, ErrInvalidRequest)
 		}
-		d.Members = append([]Member(nil), d.Members...)
-		reg.defs[i] = d
+		defs[i].Members = slices.Clone(d.Members)
 		for _, m := range d.Members {
 			if m.bind == nil || !(Ref{Kind: m.kind, ID: 1}).Valid() {
-				return ErrInvalidRequest
+				return app.Declaration{}, fmt.Errorf("actor: invalid member %q: %w", m.kind, ErrInvalidRequest)
 			}
+			meta.kinds = append(meta.kinds, m.kind)
+		}
+	}
+	return app.Declaration{Metadata: meta, Register: func(scope *di.Container) error {
+		return register(scope, defs)
+	}}, nil
+}
+
+// Register 为手动构建的作用域登记本地工厂。使用 Declare 的服务无需重复登记。
+func Register(scope *di.Container, defs ...Definition) error {
+	decl, err := Declare(router.Balanced, defs...)
+	if err != nil {
+		return err
+	}
+	return decl.Register(scope)
+}
+
+func register(scope *di.Container, defs []Definition) error {
+	if scope == nil {
+		return ErrInvalidRequest
+	}
+	reg := registration{scope: scope, defs: defs}
+	seen := make(map[reflect.Type]bool)
+	var providers []di.Provider
+	for _, def := range defs {
+		for _, m := range def.Members {
 			if !seen[m.key] {
 				providers = append(providers, m.provider)
 				seen[m.key] = true
@@ -113,6 +145,8 @@ func (reg registration) Constructor(r *Runtime, l *Limiter) (*serviceRuntime, er
 	s := &serviceRuntime{runtime: r, name: reg.scope.Name(), scope: reg.scope, limiter: l, done: make(chan struct{})}
 	s.gate.Lock() // 服务预热完成前拒绝请求。
 	for _, d := range reg.defs {
+		// 启动时会清空已装配的工厂，不能改写可被其他节点复用的原始声明。
+		d.Members = slices.Clone(d.Members)
 		t := &table{Definition: d, service: s}
 		if _, err := NewExecutionGroup(l, t.config(1)); err != nil {
 			return nil, err
@@ -120,6 +154,9 @@ func (reg registration) Constructor(r *Runtime, l *Limiter) (*serviceRuntime, er
 		for _, m := range d.Members {
 			if r.kinds == nil {
 				r.kinds = make(map[string]*table)
+			}
+			if route, ok := r.routes[m.kind]; ok && route.Service != s.name {
+				return nil, fmt.Errorf("actor: duplicate kind %s in %s and %s", m.kind, route.Service, s.name)
 			}
 			if _, exists := r.kinds[m.kind]; exists {
 				return nil, fmt.Errorf("actor: duplicate kind %s", m.kind)
@@ -176,6 +213,7 @@ func (t *table) build(ctx context.Context, id int64) (g *ExecutionGroup, err err
 			err = errors.Join(err, t.release(group))
 		}
 	}()
+	group.runtime = t.service.runtime
 	if t.Strategy == Keyed {
 		group.members = make(map[Ref]any, len(t.Members))
 	}

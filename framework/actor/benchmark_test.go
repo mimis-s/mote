@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mimis-s/mote/framework/actor"
+	"github.com/mimis-s/mote/framework/router"
 )
 
 // 每个兄弟调用都经过成员查找、重入校验、调用帧切换和实际的业务方法。
@@ -44,6 +45,15 @@ func (b *bag) inspect(c actor.Context, n int64) (int64, error) {
 	return b.consume(c, n)
 }
 
+type bagHandler interface {
+	consume(actor.Context, int64) (int64, error)
+}
+
+func invokeBag(c actor.Context) error {
+	_, _, err := actor.Invoke(c, inventory.Ref(), router.Request{Method: "/mote.cluster.v1.BagActor/Consume"}, int64(1), bagHandler.consume, nil)
+	return err
+}
+
 func BenchmarkSameGroup(b *testing.B) {
 	req, first := deepRequest(actor.MaxDepth)
 	cases := []struct {
@@ -51,6 +61,7 @@ func BenchmarkSameGroup(b *testing.B) {
 		invoke func(actor.Context) error // 每轮执行一次完整场景。
 	}{
 		{"Bag", func(c actor.Context) error { _, err := inventory.consume(c, 1); return err }},
+		{"Invoke", invokeBag},
 		{"BagWithIdentity", func(c actor.Context) error {
 			_, err := actor.Call(c, inventory.Ref(), (*bag).inspect, int64(1))
 			return err
@@ -145,6 +156,9 @@ func TestSameGroupAllocs(t *testing.T) {
 	req, first := deepRequest(actor.MaxDepth)
 	if err := actor.Run(context.Background(), req, func(c actor.Context) error {
 		allocs := testing.AllocsPerRun(1000, func() {
+			if err := invokeBag(c); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := actor.Call(c, heroRef, (*hero).upgrade, int64(1)); err != nil {
 				t.Fatal(err)
 			}

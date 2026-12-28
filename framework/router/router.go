@@ -52,11 +52,19 @@ func New(reg *registry.Registry, load LoadFunc) *Router {
 
 type factory struct{}
 
-func (factory) Constructor(reg *registry.Registry, load di.Optional[LoadFunc]) (*Router, error) {
-	return New(reg, load.Value), nil
+func (factory) Constructor(reg *registry.Registry, load di.Optional[LoadFunc], cache di.Optional[*rpc.ClientCache]) (*Router, error) {
+	if load.Value != nil || cache.Value == nil {
+		return New(reg, load.Value), nil
+	}
+	return New(reg, func(route Route, method string) (int64, bool) {
+		if route.Local {
+			return 0, true
+		}
+		return cache.Value.Load(route.Target, method)
+	}), nil
 }
 
-// Register 在节点容器中注册一个共享 Router，可额外提供 LoadFunc。
+// Register 自动读取已有远端连接负载。显式注入的 LoadFunc 优先。
 func Register(b *app.Builder) { b.Add(di.Provide(factory{})) }
 
 // Select 每次选址只读一次快照，不预占调用额度。

@@ -268,6 +268,26 @@ func TestDeadlineDuringBatchAssembly(t *testing.T) {
 	}
 }
 
+func TestAfterDispatch(t *testing.T) {
+	for _, err := range []error{nil, io.EOF, status.Error(codes.NotFound, "业务错误")} {
+		if AfterDispatch(err) != err {
+			t.Fatalf("普通错误被改写 %v", err)
+		}
+	}
+	rejected := status.Convert(Reject(codes.ResourceExhausted, "下游拒绝"))
+	withDetails, err := rejected.WithDetails(&wire.Call{CallId: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := AfterDispatch(withDetails.Err())
+	if stage, _ := classify(got); stage != Unknown || status.Code(got) != codes.ResourceExhausted {
+		t.Fatal(stage, got)
+	}
+	if details := status.Convert(got).Details(); len(details) != 1 || details[0].(*wire.Call).CallId != 7 {
+		t.Fatal(details)
+	}
+}
+
 func TestFailureClassification(t *testing.T) {
 	if StageOf(nil) != Completed || StageOf(io.EOF) != Unknown {
 		t.Fatal("默认投递阶段错误")

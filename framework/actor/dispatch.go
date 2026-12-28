@@ -45,7 +45,8 @@ func (r *Runtime) Call(c Context, target Ref, handle Handler) error {
 	return r.local(c, target, handle, 0)
 }
 
-// Route 供强类型适配器发起跨组调用。远程回调使用传入的上下文调用标准 gRPC 客户端。
+// Route 供强类型适配器发起跨组调用。省略 Service 时按 Kind 补全服务及默认策略。
+// 远程回调使用传入的上下文调用标准 gRPC 客户端。
 func (r *Runtime) Route(c Context, target Ref, req router.Request, local Handler, remote func(context.Context, registry.Target) error) (router.Route, error) {
 	if !c.claim() {
 		return router.Route{}, ErrInactive
@@ -63,6 +64,26 @@ func (r *Runtime) Route(c Context, target Ref, req router.Request, local Handler
 	}
 	if err := c.Err(); err != nil {
 		return router.Route{}, err
+	}
+	return r.route(c, target, req, local, remote)
+}
+
+// route 只接受已持有当前帧且通过调用栈检查的请求，整个同步调用期间保持父帧挂起。
+func (r *Runtime) route(c Context, target Ref, req router.Request, local Handler, remote func(context.Context, registry.Target) error) (router.Route, error) {
+	e := c.exec
+	if info, ok := r.LookupRoute(target.Kind); ok {
+		if req.Service != "" && req.Service != info.Service {
+			return router.Route{}, ErrInvalidRequest
+		}
+		if req.Policy == router.Balanced {
+			req.Policy = info.Policy
+		}
+		if info.Policy == router.Direct && req.Policy != router.Direct {
+			return router.Route{}, ErrInvalidRequest
+		}
+		req.Service = info.Service
+	} else if req.Service == "" {
+		return router.Route{}, ErrNotFound
 	}
 	id, err := uid.New()
 	if err != nil {

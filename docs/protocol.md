@@ -37,7 +37,7 @@ proto/
 | `protoc-gen-go-grpc` | 生成标准 gRPC Client、Server 接口和服务注册函数 |
 | `protoc-gen-mote` | 仅处理显式选中的 Actor 服务文件，生成 `BagRef` 等强类型引用和 gRPC Server 适配器。公共协议、推送和 MQ 事件不参与 |
 
-业务调用 `bag.ConsumeItem(ctx, req)`。生成的方法通过 `ActorContext` 访问运行时，按[执行组和目标归属](server/deployment.md#actor-同步调用)选择本地方法或标准 gRPC Client。本地直接使用强类型参数，远端 RPC 直接传同一请求和响应类型，无需通用 `Invoke`、二次封包或反射查找方法。
+计划生成的 `bag.ConsumeItem(ctx, req)` 使用已实现的 [actor.Invoke](../framework/actor/README.md#请求分发)。该 Go 泛型函数从当前执行组取得 Runtime，按[执行组和目标归属](server/deployment.md#actor-同步调用)选择本地方法或标准 gRPC Client。远端仍调用具体的 `BagActor.ConsumeItem`，服务端经鉴权后使用 `actor.Receive`。协议无需通用 RPC 方法、二次封包或反射查找方法。
 
 跨 Pod 时，框架将目标实例 ID、调用者、入口身份、RequestID、CallID、当前活跃调用栈及适用的会话、执行、分片和节点代次编码到一份 Protobuf 元数据 `mote-call-bin` 中。目标类型和方法由 RPC 路径确定，截止时间由 gRPC 传递。只传白名单字段，不透传浏览器提供的内部标头、任意上下文值或本地执行权。接收端认证来源并校验权限、调用栈和代次后，由目标执行组分配执行权。
 

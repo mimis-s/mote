@@ -23,6 +23,37 @@ type Service interface {
 	Register(scope *di.Container) error
 }
 
+// Declarer 是服务可选的静态声明入口。每次 Build 调用一次，不应创建资源。
+type Declarer interface {
+	Declare() (Declaration, error)
+}
+
+// Declaration 将所有节点需要的元数据与仅本地启用时需要的装配函数分开。
+type Declaration struct {
+	Metadata any                       // 只读的服务描述，不包含本地资源。
+	Register func(*di.Container) error // 在该服务的 Register 之后执行。
+}
+
+// Declarations 按 AddService 顺序提供本次构建的声明，供节点级组件建立只读索引。
+type Declarations struct {
+	items []serviceMetadata // 只保留静态描述，不持有装配函数。
+}
+
+type serviceMetadata struct {
+	name  string // 经过校验的逻辑服务名。
+	value any    // 服务提供的静态信息。
+}
+
+// Range 跳过普通服务，首次出错时停止。
+func (d Declarations) Range(visit func(string, any) error) error {
+	for _, item := range d.items {
+		if err := visit(item.name, item.value); err != nil {
+			return fmt.Errorf("app: declaration %q: %w", item.name, err)
+		}
+	}
+	return nil
+}
+
 // AddService 追加可用服务。选中的服务按追加顺序登记和启动。
 func (b *Builder) AddService(services ...Service) *Builder {
 	b.services = append(b.services, services...)
@@ -72,11 +103,33 @@ func (b *Builder) registerServices(a *Application) error {
 		enabled[name] = true
 	}
 
+	// 先收集所有声明，再为启用的服务创建作用域。
+	var all Declarations
+	registrations := make([]func(*di.Container) error, len(names))
+	for i, service := range b.services {
+		d, ok := service.(Declarer)
+		if !ok {
+			continue
+		}
+		decl, err := declareService(d)
+		if err != nil {
+			return fmt.Errorf("app: declare service %q: %w", names[i], err)
+		}
+		all.items = append(all.items, serviceMetadata{names[i], decl.Metadata})
+		if enabled[names[i]] {
+			registrations[i] = decl.Register
+		}
+	}
+	if len(all.items) > 0 {
+		if err := a.node.Add(di.Supply(all)); err != nil {
+			return err
+		}
+	}
 	for i, name := range names {
 		if !enabled[name] {
 			continue
 		}
-		if err := registerService(b.services[i], a.node.Service(name)); err != nil {
+		if err := registerService(b.services[i], registrations[i], a.node.Service(name)); err != nil {
 			return fmt.Errorf("app: register service %q: %w", name, err)
 		}
 		a.services = append(a.services, name)
@@ -94,13 +147,25 @@ func serviceName(service Service, index int) (name string, err error) {
 	return service.Name(), nil
 }
 
-func registerService(service Service, scope *di.Container) (err error) {
+func declareService(service Declarer) (decl Declaration, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("Declare panic: %v", v)
+		}
+	}()
+	return service.Declare()
+}
+
+func registerService(service Service, bind func(*di.Container) error, scope *di.Container) (err error) {
 	defer func() {
 		if cause := recover(); cause != nil {
 			err = fmt.Errorf("Register panic: %v", cause)
 		}
 	}()
-	return service.Register(scope)
+	if err := service.Register(scope); err != nil || bind == nil {
+		return err
+	}
+	return bind(scope)
 }
 
 // 在构建阶段识别接口中携带的空指针等空值，避免调用其 Name 方法。

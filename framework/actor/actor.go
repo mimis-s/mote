@@ -114,6 +114,11 @@ func (r *Request) prepare(parent context.Context) error {
 // Call 在当前协程调用同组成员的方法表达式，T 为实例类型，In 和 Out 为业务参数和结果。
 // 只有当前帧可以发起调用。目标返回、报错或 panic 时都恢复父帧。
 func Call[T, In, Out any](c Context, target Ref, method func(T, Context, In) (Out, error), in In) (out Out, err error) {
+	return call(c, target, method, in, nil)
+}
+
+// 只有成员查找未命中才允许跨组，业务方法返回的任何错误都直接交给调用者。
+func call[T, In, Out any](c Context, target Ref, method func(T, Context, In) (Out, error), in In, missing func() (Out, error)) (out Out, err error) {
 	if !c.claim() {
 		return out, ErrInactive
 	}
@@ -134,6 +139,9 @@ func Call[T, In, Out any](c Context, target Ref, method func(T, Context, In) (Ou
 		return out, ErrInvalidRequest
 	}
 	member, err := c.exec.lookup(target)
+	if err == ErrNotMember && missing != nil {
+		return missing()
+	}
 	if err != nil {
 		return out, err
 	}

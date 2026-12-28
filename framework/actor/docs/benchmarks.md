@@ -63,7 +63,8 @@ go test ./framework/actor -run '^TestMMOBackpressure$' -count=3 -v
 | 场景 | 每次操作耗时 | B/op | allocs/op |
 | --- | ---: | ---: | ---: |
 | 直接调用 Go 背包方法，禁止内联 | 1.231 ns | 0 | 0 |
-| Player → Bag | 71.12 ns | 0 | 0 |
+| Player → Bag，`actor.Call` 传具体方法 | 80.81 ns | 0 | 0 |
+| Player → Bag，`actor.Invoke` 传接口方法和路由参数 | 103.9 ns | 0 | 0 |
 | Player → Bag，读取 Self、Caller、Origin、RequestID | 121.6 ns | 0 | 0 |
 | Player → Hero → Bag | 139.8 ns | 0 | 0 |
 | 同一请求顺序调用 Bag 10 次 | 724.9 ns | 0 | 0 |
@@ -73,6 +74,8 @@ go test ./framework/actor -run '^TestMMOBackpressure$' -count=3 -v
 | 同上，生成 RequestID | 976.5 ns | 0 | 0 |
 | 同上，另由 Bag 读取并生成 CallID | 1,950 ns | 0 | 0 |
 
+接入统一入口后单独复测了表中 `actor.Call` 和 `actor.Invoke` 两行。两者执行相同的背包方法，均命中同组成员，不经过 Router、邮箱和网络。两种写法的耗时中位数相差约 23 ns。
+
 16 个并发工作协程各自持有独立状态，每个根请求携带已有编号并调用背包 10 次。中位数为每个请求 141.4 ns 的摊销墙钟时间，约 707 万个请求/秒。该数字表示多核总吞吐，不能作为单请求延迟。
 
 **累计分配验证**　在独立测试进程中设 GOMAXPROCS=1，预热后对比 `runtime.MemStats.Mallocs` 和 `TotalAlloc`。一个根请求内调用 100 万次，以及 10 万个根请求各调用 10 次，两种场景都复用实例和已有请求编号。各测 3 轮，每轮各自累计分配 **0 次、0 字节**。
@@ -81,6 +84,7 @@ go test ./framework/actor -run '^TestMMOBackpressure$' -count=3 -v
 
 ```powershell
 go test ./framework/actor -run '^$' -bench . -benchmem -benchtime=1s -count=3
+go test ./framework/actor -run '^$' -bench '^BenchmarkSameGroup$/^(Bag|Invoke)$' -benchmem -benchtime=1s -count=3
 go test ./framework/actor -run '^TestAllocationTotals$' -cpu=1 -count=3 -v
 go test -short -race -shuffle=on -count=5 ./framework/actor
 ```

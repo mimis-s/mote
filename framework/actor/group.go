@@ -29,6 +29,7 @@ type GroupConfig struct {
 
 // ExecutionGroup 只在准入和交接时持锁。permit 非空表示执行权已被占用。
 type ExecutionGroup struct {
+	runtime   *Runtime      // 工厂创建时绑定，用于从当前调用帧发起跨组调用。
 	key       Ref           // 组身份，不依赖节点地址。
 	role      Role          // 组的调用权限。
 	members   map[Ref]any   // 组内只读成员表。

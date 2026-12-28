@@ -6,6 +6,7 @@
 | --- | --- |
 | 一个 `mote` 程序支持单点和 Kubernetes | 启动参数选择服务组合。单点走本地调用，集群跨节点走 RPC 和 MQ，业务代码共用。 |
 | [Service 登记，ActorRuntime 管理实例](actor-factory.md) | 一个服务可登记多个 Actor 类型。每张地图独立维护状态，匹配队列等有独立状态的业务按需增加管理型 Actor。 |
+| [为什么分开声明和启动服务？](../../framework/actor/README.md#逻辑路由与本地工厂) | Gateway 需要知道 Player 和 Bag 属于哪个服务。所有节点读取同一份 Go 声明，只有启用服务的节点装配工厂，Proto 无需重复定义路由。 |
 | [任意 Gateway 接入，按玩家串行投递](deployment.md#登录与离线处理) | 集群用 Redis 协调在线归属。Gateway 持有玩家唯一业务邮箱，Player Pod 可替换，角色状态以 MongoDB 的提交结果为准。 |
 | 自研轻量级 DI，跨作用域隐式覆盖 | 服务登记同类型依赖即可覆盖节点默认值，其他服务不受影响。同层重复登记报错。 |
 | [泛型标记](#泛型标记草案)保留为后续优化项 | 目前用服务作用域或不同业务接口区分用途，避免为少见场景增加注入规则。 |
@@ -43,7 +44,7 @@
 
 **有了 gRPC，为什么还要生成强类型 Actor 引用？**
 
-gRPC 定位服务和方法，引用再指定具体实例。业务只写一次 `bag.ConsumeItem(ctx, req)`，框架负责组内直调、跨组调度和跨 Pod RPC。服务和方法沿用 Protobuf 名称，无需另编数字 ID。[调用路径](deployment.md#actor-同步调用) · [接口生成](../protocol.md#actor-调用接口生成)
+gRPC 定位服务和方法，引用再指定实例。[actor.Invoke](../../framework/actor/README.md#请求分发) 先查同组成员，未命中才选节点。命中后的业务错误直接返回，避免重复执行。当前用手写适配器，后续由[生成器](../protocol.md#actor-调用接口生成)封装为 `bag.ConsumeItem(ctx, req)`。
 
 **为什么同步命令不统一凑批？**
 
