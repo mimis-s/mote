@@ -43,7 +43,7 @@ func (PlayerService) Register(scope *di.Container) error {
 }
 
 func (PlayerService) Declare() (app.Declaration, error) {
-    return actor.Declare(router.Affinity, actor.Definition{
+    return actor.Declare(router.Balanced, actor.Definition{
         Role: actor.Player, Strategy: actor.Keyed, IdleTimeout: 10 * time.Minute,
         Members: []actor.Member{
             actor.Factory("game.Player", func(_ context.Context, id int64, deps *PlayerDeps) (*PlayerActor, error) {
@@ -61,8 +61,8 @@ func (PlayerService) Declare() (app.Declaration, error) {
 
 以 `AddService(PlayerService{}, GatewayService{}).WithServices("gateway")` 为例，Gateway 节点在构建时调用两个服务的 `Declare`，只执行 Gateway 的 `Register`。Player 的依赖不会解析，工厂不会执行，Registry 也只发布本机启用的服务。
 
-- `r.LookupRoute("game.Bag")` 和 `r.LookupRoute("game.Player")` 都返回 `RouteInfo{Service: "player", Policy: router.Affinity}` 和 `true`。每个 Runtime 在构建时建立只读索引，查询无锁，未知类型返回 `false`。重复 Kind 会使构建失败。
-- `r.Route` 可省略 `router.Request.Service`。策略零值沿用声明的默认策略。亲和节点和固定归属通过本次请求的 `Node` 传递。声明为 Direct 的类型必须提供节点身份，不能降级为 Affinity。指定错误的服务名会被拒绝。
+- `r.LookupRoute("game.Bag")` 和 `r.LookupRoute("game.Player")` 都返回 `RouteInfo{Service: "player", Policy: router.Balanced}` 和 `true`。每个 Runtime 在构建时建立只读索引，查询无锁，未知类型返回 `false`。重复 Kind 会使构建失败。
+- `LookupRoute` 返回服务声明的默认策略。调用时 Runtime 按来源服务和目标服务读取当前配置。
 - 路由表不缓存 Pod 地址。停服只撤下实际节点，逻辑归属保留。单点和集群使用同一份声明，Actor 路由无需自定义 Protobuf Option。
 - 手动构建 DI 容器或仅登记本地工厂时仍可用 `actor.Register`，该方式只提供本机可见的默认 Balanced 路由。同一服务使用 `Declare` 后请移除旧的 `actor.Register` 调用，避免重复登记。
 
@@ -77,40 +77,56 @@ func (PlayerService) Declare() (app.Declaration, error) {
 
 ### 请求分发
 
-**优先使用 `actor.Invoke`**。它从当前执行组取得 Runtime，调用方只提供目标身份、方法和本次选址提示。服务名、默认策略、Keyed 或 Spread 均来自 Go 声明。
+**每个 RPC 只生成一个业务方法。** 生成引用通过 `actor.Invoke` 从当前执行组取得 Runtime，框架自动选节点。服务名、默认策略、Keyed 和 Spread 由 Go 声明。
 
-| 目标 | 执行路径 | 成功时返回的路由 |
+| 目标 | 执行路径 | 框架内部选址 |
 | --- | --- | --- |
 | 当前组成员 | 按完整 Ref 查成员，压入子帧直接调用，无排队、序列化或拨号 | `Local=true`，Target 为空 |
 | 本机其他组 | Router 选中本机，Runtime 选择实例，按目标组规则准入 | `Local=true`，Target 为本机 |
 | 远端节点 | Router 选址，ClientCache 复用连接，标准 gRPC 方法进入对端 `actor.Receive` | `Local=false`，Target 为最终节点 |
 
-下面以假设已有的 `game.Bag` Protobuf 服务演示手写适配器。当前尚未实现 Actor 代码生成器。接口方法表达式让调用端只依赖协议和接口，具体实例由目标节点装配。
+**生成强类型引用。** [背包示例](../../cmd/protoc-gen-mote/testdata/bag.proto)只有一个 `BagActor.ConsumeItem` 方法。按[生成命令](../../docs/protocol.md#生成和验证)得到 [Go 适配器](../../cmd/protoc-gen-mote/testdata/bagpb/bag_mote.pb.go)。以下 `pb` 指生成包。
 
 ```go
-type BagHandler interface {
-    Consume(actor.Context, *pb.ConsumeRequest) (*pb.ConsumeResponse, error)
-}
-
-func consumeRemote(ctx context.Context, conn grpc.ClientConnInterface, in *pb.ConsumeRequest) (*pb.ConsumeResponse, error) {
-    return pb.NewBagClient(conn).Consume(ctx, in)
-}
-
-func Consume(c actor.Context, playerID int64, in *pb.ConsumeRequest) (*pb.ConsumeResponse, error) {
-    target := actor.Ref{Kind: "game.Bag", ID: playerID}
-    req := router.Request{Method: pb.Bag_Consume_FullMethodName}
-    out, _, err := actor.Invoke(c, target, req, in, BagHandler.Consume, consumeRemote)
-    return out, err
-}
+// 业务代码只需要玩家 ID 和当前调用帧。
+bag := pb.NewBagRef(playerID)
+out, err := bag.ConsumeItem(c, &pb.ConsumeRequest{Count: 1})
 ```
 
-服务端在已鉴权的 gRPC 方法内调用 `actor.Receive(r, ctx, from, "game.Bag", in, BagHandler.Consume)`。角色 `from` 由服务端从受信身份取得。方法路径是 `/game.Bag/Consume`。请求对象按只读使用，响应应与目标 Actor 的可变状态隔离。
+**启动时配置节点选择。** 在节点根容器登记已加载的 `*config.Config`，例如 `b.Add(di.Supply(cfg))`。以下配置只影响 Gateway 调 Player 的方向，`gateway` 和 `player` 对应各自的 `Service.Name()`。
+
+```yaml
+actor:
+  routes:
+    gateway:
+      player: affinity
+```
+
+- `affinity` 首次按负载选节点。调用成功后，来源执行组保存最近一次亲和调用的目标服务、业务 ID 和节点身份。同会话内按玩家 ID 复用，Player、Bag 等同服务成员共享记录。节点撤下、换代或不可选时重新选址，成功后更新。会话组销毁时释放记录。
+- `balanced` 每次按负载选节点。同组调用无论策略如何始终直调。
+- `direct` 适用于地图等固定归属。启动时用 `b.Add(di.Supply(actor.OwnerResolver(resolveOwner)))` 提供归属查询。缺少有效归属或目标不可用时返回错误，不自动换节点。Go 中声明为 Direct 的服务禁止降级。
+
+省略配置时沿用目标服务的 Go 声明。启动和热更新时校验服务名及策略，配置错误会阻止启动或保留上次生效的配置。选址在发送之前完成，业务报错或 RPC 结果未知时不会自动重放。
+
+`BagRef` 仅占 8 字节。方法自动填充 gRPC 路径。服务端实现 `pb.BagHandler`，将工厂与适配器分别登记到服务声明和 gRPC Server。
+
+```go
+// 编译期校验业务方法签名。
+var _ pb.BagHandler = (*BagActor)(nil)
+
+// 在 Declare 中加入 Player 执行组，newBag 是业务构造函数。
+member := actor.Factory(pb.BagKind, newBag)
+
+// gRPC Server 已安装 rpc.ServerOptions，roleFromPeer 从已认证的对端解析角色。
+pb.RegisterBagActorServer(server, pb.NewBagActorServer(runtime, roleFromPeer))
+```
+
+`roleFromPeer` 的类型为 `func(context.Context) actor.Role`。缺少解析函数或角色无效时拒绝请求。不要从客户端提供的请求字段推断角色。服务端适配器通过 `actor.Receive` 调用目标实例，详见[可运行测试](../../cmd/protoc-gen-mote/invoke_test.go)。请求对象按只读使用，响应应与目标 Actor 的可变状态隔离。
 
 - 只有成员表未命中才进入 Router。重入、类型错误、业务返回的 `ErrNotMember` 都直接返回。单独使用底层 `actor.Run` 时没有绑定 Runtime，只支持同组调用。
-- Gateway 可用 `req.Node` 传入亲和节点，成功后按有值的 `route.Target` 更新记录。默认不重试。显式开启 `Retry` 后，仅远端客户端发送前拒绝且策略允许时换一次节点，沿用 CallID。服务端拒绝、超时和业务错误均不会换节点。
 - 远端框架错误可用 `errors.Is` 判断，保留 gRPC 状态码及 `rpc.StageOf` 投递阶段。普通业务错误不会仅因状态码相同而被识别成 Actor 错误。
 
-**其他入口**
+**框架底层入口**
 
 | 入口 | 适用范围 |
 | --- | --- |
@@ -126,7 +142,7 @@ func Consume(c actor.Context, playerID int64, in *pb.ConsumeRequest) (*pb.Consum
 
 ## 组内调用
 
-下面用手写的背包引用演示后续生成代码的调用方式。可运行用例覆盖[同组调用、身份与编号](actor_test.go)、[环境复用与隔离](runtime_test.go)和[分配与性能](benchmark_test.go)。
+下面用只在组内使用的整数参数演示底层 `actor.Call`。使用 Protobuf 的业务可以直接用上面的生成引用。可运行用例覆盖[同组调用、身份与编号](actor_test.go)、[环境复用与隔离](runtime_test.go)和[分配与性能](benchmark_test.go)。
 
 ```go
 type bagKind struct{}
@@ -198,7 +214,7 @@ Player                  帧 0   令牌 101
 
 [查看 SVG 原图](docs/execution-group.svg) · [组内调用规则](../../docs/server/architecture.md#调用与执行规则) · [玩家事件投递](../../docs/server/deployment.md#玩家事件投递)
 
-已实现图中的**本地执行与准入规则**。蓝色箭头表示请求路径，橙色虚线表示玩家事件回到网关的设计。实际网络网关、MQ 和业务调用代码生成器仍在[设计中](../../docs/server/deployment.md#actor-同步调用)。
+已实现图中的**本地执行与准入规则**。蓝色箭头表示请求路径，橙色虚线表示玩家事件回到网关的设计。实际网络网关和 MQ 仍在[设计中](../../docs/server/deployment.md#actor-同步调用)。
 
 | 路径 | 如何执行 | 繁忙时 |
 | --- | --- | --- |

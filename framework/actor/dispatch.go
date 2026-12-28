@@ -68,29 +68,51 @@ func (r *Runtime) Route(c Context, target Ref, req router.Request, local Handler
 	return r.route(c, target, req, local, remote)
 }
 
+// 同一会话内，Player、Bag 等同服务成员按玩家编号共享亲和记录。
+// 仅保存最后一次亲和调用成功的目标，避免在长生命周期的组内累积历史玩家。
+type affinityRecord struct {
+	service string          // 目标逻辑服务。
+	id      int64           // 目标业务编号。
+	node    registry.Target // 上次成功命中的节点，复用前由 Router 校验身份和代次。
+}
+
 // route 只接受已持有当前帧且通过调用栈检查的请求，整个同步调用期间保持父帧挂起。
 func (r *Runtime) route(c Context, target Ref, req router.Request, local Handler, remote func(context.Context, registry.Target) error) (router.Route, error) {
 	e := c.exec
+	g := e.group
 	if info, ok := r.LookupRoute(target.Kind); ok {
 		if req.Service != "" && req.Service != info.Service {
 			return router.Route{}, ErrInvalidRequest
 		}
+		policy := r.policy(g, info)
 		if req.Policy == router.Balanced {
-			req.Policy = info.Policy
+			req.Policy = policy
 		}
-		if info.Policy == router.Direct && req.Policy != router.Direct {
+		if policy == router.Direct && req.Policy != router.Direct {
 			return router.Route{}, ErrInvalidRequest
 		}
 		req.Service = info.Service
 	} else if req.Service == "" {
 		return router.Route{}, ErrNotFound
 	}
+	if req.Policy == router.Affinity && req.Node.InstanceID == "" {
+		if last := g.preferred; last != nil && last.service == req.Service && last.id == target.ID {
+			req.Node = last.node
+		}
+	}
+	if req.Policy == router.Direct && req.Node == (registry.Target{}) && r.owner != nil {
+		node, err := r.owner(c.parent, target)
+		if err != nil {
+			return router.Route{}, err
+		}
+		req.Node = node
+	}
 	id, err := uid.New()
 	if err != nil {
 		return router.Route{}, err
 	}
 	var outbound context.Context
-	return r.router.Do(c.parent, req, func(ctx context.Context, route router.Route) error {
+	picked, err := r.router.Do(c.parent, req, func(ctx context.Context, route router.Route) error {
 		if route.Local {
 			t := r.kinds[target.Kind]
 			if t == nil || t.service.name != req.Service {
@@ -109,6 +131,16 @@ func (r *Runtime) route(c Context, target Ref, req router.Request, local Handler
 		}
 		return remote(outbound, route.Target)
 	})
+	if err == nil && req.Policy == router.Affinity {
+		if g.preferred == nil {
+			g.preferred = new(affinityRecord)
+		}
+		*g.preferred = affinityRecord{service: req.Service, id: target.ID, node: picked.Target}
+	} else if err == nil && g.preferred != nil && g.preferred.service == req.Service {
+		// 切换到其他策略后，不再沿用此服务之前的亲和记录。
+		g.preferred = nil
+	}
+	return picked, err
 }
 
 // Receive 只供已认证的 RPC 适配器调用。from 由服务端鉴权结果提供，kind 来自方法定义。

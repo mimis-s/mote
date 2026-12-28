@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package example.v1;
+option go_package = "github.com/mimis-s/mote/cmd/protoc-gen-mote/testdata/bagpb";
+
+// 仅用于验证生成结果，不声明部署服务、路由或执行组。
+service BagActor {
+  rpc ConsumeItem(ConsumeRequest) returns (ConsumeResponse);
+}
+
+message ConsumeRequest {
+  int64 count = 1; // 消耗数量。
+}
+
+message ConsumeResponse {
+  int64 remaining = 1; // 剩余数量。
+}

@@ -44,7 +44,7 @@
 
 **有了 gRPC，为什么还要生成强类型 Actor 引用？**
 
-gRPC 定位服务和方法，引用再指定实例。[actor.Invoke](../../framework/actor/README.md#请求分发) 先查同组成员，未命中才选节点。命中后的业务错误直接返回，避免重复执行。当前用手写适配器，后续由[生成器](../protocol.md#actor-调用接口生成)封装为 `bag.ConsumeItem(ctx, req)`。
+gRPC 定位服务和方法，引用再指定实例。[生成器](../protocol.md#actor-调用接口生成)将调用封装为 `bag.ConsumeItem(ctx, req)`。[actor.Invoke](../../framework/actor/README.md#请求分发) 先查同组成员，未命中才选节点。命中后的业务错误直接返回，避免重复执行。
 
 **为什么同步命令不统一凑批？**
 
@@ -60,7 +60,7 @@ gRPC 定位服务和方法，引用再指定实例。[actor.Invoke](../../framew
 
 **为什么玩家可以换 Pod，地图却不能随意换？**
 
-Player 的只读缓存可以重建，Gateway 用 `Affinity` 优先复用原节点。地图持有实时状态，业务用 `Direct` 指定节点，失效时自行恢复。可由任意副本处理的活动查询走 `Balanced`。[Router 只选节点](deployment.md#router-节点选择)，实例由目标节点选择，ActorRef 保持不变。
+Player 的只读缓存可以重建。启动时将 `actor.routes.gateway.player` 设为 `affinity`，框架自动复用会话上次成功访问的 Player 节点。地图持有实时状态，用 `direct` 查询固定归属。活动查询走 `balanced`。三种[选址策略](../../framework/actor/README.md#请求分发)共用同一个业务方法。
 
 **空闲回收时，已经查到旧 Actor 的请求怎么办？**
 

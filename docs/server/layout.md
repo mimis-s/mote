@@ -11,7 +11,7 @@ mote/
 ├── .env.example
 ├── cmd/
 │   ├── mote/main.go                 # 读取模式、进程角色、信号与停服
-│   ├── protoc-gen-mote/             # 生成强类型 Actor 引用与 gRPC Server 适配器
+│   ├── protoc-gen-mote/             # 已实现，生成强类型 Actor 引用、接口与 gRPC Server 适配器
 │   └── bot/main.go                  # 跨网关、地图与比赛压测
 ├── framework/                       # 通用框架，不导入本项目 internal 包
 │   ├── app/                         # 已实现，启动参数、服务选择、应用启停与组件钩子
@@ -30,6 +30,7 @@ mote/
 │   │   ├── runtime.go               # 已实现，节点与服务启停、维护、显式创建和销毁
 │   │   ├── instance.go              # 已实现，Keyed 分片表和 Spread 实例池
 │   │   ├── dispatch.go              # 已实现，本地与远程分发、选址和跨节点调用栈
+│   │   ├── invoke.go                # 已实现，生成引用共用的强类型调用与接收入口
 │   │   ├── group.go                 # 已实现，组员管理、跨组准入与排空
 │   │   ├── mailbox.go               # 已实现，有界 FIFO、按需消费与控制消息预留
 │   │   ├── limiter.go               # 已实现，服务级并发和积压额度、热更新

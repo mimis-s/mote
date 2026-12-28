@@ -29,19 +29,36 @@ proto/
 
 ### Actor 调用接口生成
 
-以下为服务端设计，生成器尚未实现。每种 Actor 用一个 Protobuf `service` 声明同步方法。以 `BagActor.ConsumeItem` 为例，服务全名 `mote.cluster.v1.BagActor` 就是 Kind，gRPC 方法路径为 `/mote.cluster.v1.BagActor/ConsumeItem`。实例由 `int64` 角色 ID 指定。无需分配 `KindID`、`MethodID` 或维护方法映射表。
+已实现 [protoc-gen-mote](../cmd/protoc-gen-mote/main.go)。每种 Actor 用一个 Protobuf `service` 声明同步方法。在背包示例中，服务全名 `example.v1.BagActor` 就是 Kind，gRPC 方法路径为 `/example.v1.BagActor/ConsumeItem`。实例由 `int64` 角色 ID 指定。无需分配 `KindID`、`MethodID` 或维护方法映射表。
 
 | 生成器 | 职责 |
 | --- | --- |
 | `protoc-gen-go` | 生成请求、响应和内部元数据的 Go 消息类型 |
 | `protoc-gen-go-grpc` | 生成标准 gRPC Client、Server 接口和服务注册函数 |
-| `protoc-gen-mote` | 仅处理显式选中的 Actor 服务文件，生成 `BagRef` 等强类型引用和 gRPC Server 适配器。公共协议、推送和 MQ 事件不参与 |
+| `protoc-gen-mote` | 仅处理显式选中的 Actor 服务文件，生成 `BagKind`、`BagRef`、`BagHandler` 和 gRPC Server 适配器 |
 
-计划生成的 `bag.ConsumeItem(ctx, req)` 使用已实现的 [actor.Invoke](../framework/actor/README.md#请求分发)。该 Go 泛型函数从当前执行组取得 Runtime，按[执行组和目标归属](server/deployment.md#actor-同步调用)选择本地方法或标准 gRPC Client。远端仍调用具体的 `BagActor.ConsumeItem`，服务端经鉴权后使用 `actor.Receive`。协议无需通用 RPC 方法、二次封包或反射查找方法。
+生成的 `bag.ConsumeItem(ctx, req)` 使用 [actor.Invoke](../framework/actor/README.md#请求分发)。该 Go 泛型函数从当前执行组取得 Runtime，按[执行组和目标归属](server/deployment.md#actor-同步调用)选择本地方法或标准 gRPC Client。远端仍调用具体的 `BagActor.ConsumeItem`，服务端经鉴权后使用 `actor.Receive`。协议无需通用 RPC 方法、二次封包或反射查找方法。
 
 跨 Pod 时，框架将目标实例 ID、调用者、入口身份、RequestID、CallID、当前活跃调用栈及适用的会话、执行、分片和节点代次编码到一份 Protobuf 元数据 `mote-call-bin` 中。目标类型和方法由 RPC 路径确定，截止时间由 gRPC 传递。只传白名单字段，不透传浏览器提供的内部标头、任意上下文值或本地执行权。接收端认证来源并校验权限、调用栈和代次后，由目标执行组分配执行权。
 
-由 `internal/bootstrap` 装配生成代码与运行时，`framework/` 不依赖 `internal/gen/`。重命名包、服务或方法会影响寻址或 RPC 路径，滚动升级期间须保留旧入口及其身份映射。消息字段仍遵守 Protobuf 编号兼容规则。
+#### 生成和验证
+
+安装 `protoc`，确保 Go 可执行文件目录在 PATH 中。以下命令在仓库根目录运行，使用与项目匹配的 Go 插件版本，重建 [背包示例](../cmd/protoc-gen-mote/testdata/bag.proto)。
+
+```sh
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.33.0
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.3.0
+go install ./cmd/protoc-gen-mote
+protoc -I cmd/protoc-gen-mote/testdata --go_out=. --go_opt=module=github.com/mimis-s/mote --go-grpc_out=. --go-grpc_opt=module=github.com/mimis-s/mote --mote_out=. --mote_opt=module=github.com/mimis-s/mote cmd/protoc-gen-mote/testdata/bag.proto
+go test ./cmd/protoc-gen-mote
+```
+
+- 三个插件在同一 Go 包生成 `*.pb.go`、`*_grpc.pb.go` 和 [`*_mote.pb.go`](../cmd/protoc-gen-mote/testdata/bagpb/bag_mote.pb.go)。业务协议调整 `-I`、输入文件和 `go_package`。也可以给三个插件统一指定 `paths=source_relative`，此时去掉 `module`。
+- 只把 Actor 文件传给带 `--mote_out` 的命令。文件内所有服务都按 Actor 处理，只支持一元 RPC。导入的协议和纯消息文件不会额外生成 Actor 代码。推送、公共协议和 MQ 事件另行生成。
+- `BagActor` 和 `Bag` 都会生成 `BagRef`，两者不能在同一 Go 包共用这个名字。引用保留 `Ref`、`TypedRef`。原始服务全名和 gRPC 路径保持不变。
+- 每个 RPC 只生成一个业务调用方法，调用方不传节点，也不接收路由结果。服务名和实例策略在 Go 中声明，[节点选路](../framework/actor/README.md#请求分发)可在 `actor.routes` 中按服务调用方向配置，协议无需自定义 Option。
+
+生成包由应用装配，`framework/` 不依赖 `internal/gen/`。重命名包、服务或方法会影响寻址或 RPC 路径，滚动升级期间须保留旧入口及其身份映射。消息字段仍遵守 Protobuf 编号兼容规则。
 
 ### 批量查询与网关推送
 

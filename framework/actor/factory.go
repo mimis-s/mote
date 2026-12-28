@@ -213,7 +213,7 @@ func (t *table) build(ctx context.Context, id int64) (g *ExecutionGroup, err err
 			err = errors.Join(err, t.release(group))
 		}
 	}()
-	group.runtime = t.service.runtime
+	group.service = t.service
 	if t.Strategy == Keyed {
 		group.members = make(map[Ref]any, len(t.Members))
 	}

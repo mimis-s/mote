@@ -26,7 +26,7 @@
 
 ### Actor 同步调用
 
-业务通过[强类型引用](../protocol.md#actor-调用接口生成)指定逻辑目标，[ActorContext](architecture.md#actorref-与-actorcontext)提供当前调用的执行环境。节点信息随本次调用单独传入，`ActorRef` 仍只表示 Actor 类型和业务 ID。
+业务通过[强类型引用](../protocol.md#actor-调用接口生成)指定逻辑目标，[ActorContext](architecture.md#actorref-与-actorcontext)提供当前调用的执行环境。Runtime 按[服务间选址配置](../../framework/actor/README.md#请求分发)读取节点偏好或查询固定归属，`ActorRef` 只表示 Actor 类型和业务 ID。
 
 ```mermaid
 flowchart TD
@@ -62,9 +62,9 @@ flowchart TD
 
 | 策略 | 调用方提供什么 | 节点选择规则 |
 | --- | --- | --- |
-| `Affinity` 亲和 | Gateway 会话中的首选 Player 节点，可为空 | 首选节点可用就复用，否则按 Balanced 选择。成功后由会话更新首选节点 |
+| `Affinity` 亲和 | Runtime 从 Gateway 会话执行组读取上次成功访问的 Player 节点 | 首选节点可用就复用，否则按 Balanced 选择。成功后框架自动更新记录 |
 | `Balanced` 均衡 | 目标服务，例如 Activity | 随机抽两个不同的可用节点，比较调用方观察到的在途请求数，负载相近时优先本地。仅有一个候选时直接选用 |
-| `Direct` 定向 | 业务指定的节点，例如玩家入图时取得的地图节点 | 只访问该节点。未指定、节点换代或不可用时返回错误，由业务决定如何恢复 |
+| `Direct` 定向 | 由启动时注入的 `actor.OwnerResolver` 查询目标实例的归属 | 只访问该节点。归属缺失、节点换代或不可用时返回错误，由业务决定如何恢复 |
 
 选中本进程就本地分发，其他节点走 gRPC。目标 ActorRuntime 独立决定按业务 ID 复用本地实例（`Keyed`）或在实例池中分流（`Spread`）。路由策略不改变执行组的准入、排队和重入规则。
 

@@ -29,20 +29,21 @@ type GroupConfig struct {
 
 // ExecutionGroup 只在准入和交接时持锁。permit 非空表示执行权已被占用。
 type ExecutionGroup struct {
-	runtime   *Runtime      // 工厂创建时绑定，用于从当前调用帧发起跨组调用。
-	key       Ref           // 组身份，不依赖节点地址。
-	role      Role          // 组的调用权限。
-	members   map[Ref]any   // 组内只读成员表。
-	limiter   *Limiter      // 所属服务的共享限制器。
-	mu        sync.Mutex    // 保护执行权、邮箱、排空状态和统计。
-	permit    *atomic.Int64 // 当前占用的服务额度，同时代表运行状态。
-	box       *Mailbox      // 仅排队模式持有。
-	drained   chan struct{} // 非空即停止新准入，最后一个消费者退出时关闭。
-	stats     GroupStats    // 当前组累计计数。
-	spread    any           // 池化组唯一成员，业务身份取自本次请求。
-	load      atomic.Int64  // 池化组运行中和排队总数，负数表示入口已关闭。
-	clock     *atomic.Int64 // 空闲回收使用的节点运行秒数。
-	idleSince int64         // 上一次进入空闲状态的秒数，受组锁保护。
+	service   *serviceRuntime // 工厂创建时绑定，提供来源服务和节点运行时。
+	preferred *affinityRecord // 当前会话上次成功命中的目标。只在持有组执行权时读写。
+	key       Ref             // 组身份，不依赖节点地址。
+	role      Role            // 组的调用权限。
+	members   map[Ref]any     // 组内只读成员表。
+	limiter   *Limiter        // 所属服务的共享限制器。
+	mu        sync.Mutex      // 保护执行权、邮箱、排空状态和统计。
+	permit    *atomic.Int64   // 当前占用的服务额度，同时代表运行状态。
+	box       *Mailbox        // 仅排队模式持有。
+	drained   chan struct{}   // 非空即停止新准入，最后一个消费者退出时关闭。
+	stats     GroupStats      // 当前组累计计数。
+	spread    any             // 池化组唯一成员，业务身份取自本次请求。
+	load      atomic.Int64    // 池化组运行中和排队总数，负数表示入口已关闭。
+	clock     *atomic.Int64   // 空闲回收使用的节点运行秒数。
+	idleSince int64           // 上一次进入空闲状态的秒数，受组锁保护。
 }
 
 func NewExecutionGroup(l *Limiter, cfg GroupConfig) (*ExecutionGroup, error) {

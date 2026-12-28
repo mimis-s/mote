@@ -4,9 +4,9 @@ Router 每次从 [Registry](../registry/README.md#查询服务) 读取一次只�
 
 | 场景 | 策略 | 节点失效时 |
 | --- | --- | --- |
-| Gateway 调用 Player，尽量复用只读缓存 | `Affinity`，传入会话上次成功的节点 | 回退到 `Balanced`，成功后由 Gateway 更新会话 |
+| Gateway 调用 Player，尽量复用只读缓存 | `Affinity`，Runtime 自动提供会话上次成功的节点 | 回退到 `Balanced`，成功后 Runtime 更新会话记录 |
 | 活动查询可由任意副本处理 | `Balanced`，也是零值策略 | 跳过不可用节点，找不到候选时返回 `ErrUnavailable` |
-| 地图或比赛的实时状态在指定进程 | `Direct`，必须传入节点身份 | 返回错误，由业务重新确认归属，绝不自动换节点 |
+| 地图或比赛的实时状态在指定进程 | `Direct`，Runtime 通过 `actor.OwnerResolver` 查询节点身份 | 返回错误，由业务重新确认归属，绝不自动换节点 |
 
 路由信息独立于 ActorRef。Router 不保存玩家归属、不复制服务目录，也不决定目标节点如何创建或复用 Actor。
 
@@ -18,27 +18,16 @@ registry.Register(b, registry.Config{})
 router.Register(b)
 ```
 
-构造函数注入 `*router.Router`。已持有 Registry 时也可直接调用 `router.New(reg, load)`。服务发布后开始选址。
+Actor 业务使用[生成引用](../actor/README.md#请求分发)，每个 RPC 只有一个业务方法。节点配置中按调用方向选择策略，下面表示 Gateway 优先复用上一次成功访问的 Player 节点。
 
-```go
-// preferred 由 Gateway 会话持有，首次请求可用 registry.Target{}。
-route, err := r.Do(ctx, router.Request{
-    Service: "player",
-    Method:  "/game.Player/Login",
-    Policy:  router.Affinity,
-    Node:    preferred,
-}, func(ctx context.Context, route router.Route) error {
-    if route.Local {
-        return callLocal(ctx)
-    }
-    return callRemote(ctx, route.Target)
-})
-if err == nil {
-    preferred = route.Target
-}
+```yaml
+actor:
+  routes:
+    gateway:
+      player: affinity
 ```
 
-`callLocal` 和 `callRemote` 是调用方提供的分发函数。只需要选址时，用 `Select` 取得同样的 `Route`。
+ActorRuntime 将选址参数交给 Router，并负责保存亲和记录。下面的底层 API 用于框架内部或独立使用 Router 的场景。构造函数注入 `*router.Router`，已持有 Registry 时也可直接调用 `router.New(reg, load)`。
 
 ```go
 activity, err := r.Select(router.Request{Service: "activity"})
@@ -47,7 +36,7 @@ world, err := r.Select(router.Request{Service: "map", Policy: router.Direct, Nod
 
 - `Node` 复用 `registry.Target`。按 MachineID 查询后核对服务、InstanceID 和 Generation，地址始终取自本次快照。单点的 MachineID 0 有效。
 - 空服务、非法策略或 Direct 缺少身份返回 `ErrInvalid`。指定节点已换代或服务已撤下返回 `ErrUnavailable`。Registry 未运行、租约失效、快照过期时保留 Registry 的原始错误。
-- `Do` 默认只执行一次。业务显式设置 `Retry: true` 时，Affinity 和 Balanced 仅在远端调用被本机 RPC 客户端于发送前拒绝时换一次节点。回调须原样返回本次 RPC 错误。重选沿用原上下文和截止时间，跳过原机器编号。调用方应沿用 CallID。没有备用节点时保留第一次拒绝错误。
+- `Do` 默认只执行一次。底层调用显式设置 `Retry: true` 时，Affinity 和 Balanced 仅在远端调用被本机 RPC 客户端于发送前拒绝时换一次节点。回调须原样返回本次 RPC 错误。重选沿用原上下文和截止时间，跳过原机器编号。调用方应沿用 CallID。没有备用节点时保留第一次拒绝错误。
 - 本地业务失败、邮箱或执行组繁忙、结果未知、上下文取消、Direct 调用均不会触发换节点重放。
 
 ## 负载与熔断

@@ -10,21 +10,25 @@ import (
 	"time"
 
 	"github.com/mimis-s/mote/framework/app"
+	"github.com/mimis-s/mote/framework/config"
 	"github.com/mimis-s/mote/framework/di"
+	"github.com/mimis-s/mote/framework/registry"
 	"github.com/mimis-s/mote/framework/router"
 	"github.com/mimis-s/mote/framework/transport/rpc"
 )
 
 // Runtime 在节点构建时填充类型表，运行期只读。不同服务的实例与并发额度相互隔离。
 type Runtime struct {
-	routes   map[string]RouteInfo // 全部声明的逻辑路由，不持有节点地址或远端工厂。
-	kinds    map[string]*table    // 任一成员类型均可直接找到所属组。
-	services []*serviceRuntime    // 已选中的服务，供轮询使用。
-	router   *router.Router       // 可选的跨节点选址组件。
-	clients  *rpc.ClientCache     // 本机共享的远端连接，选到远端才使用。
-	seconds  atomic.Int64         // 自启动以来经过的真实秒数。
-	cancel   context.CancelFunc   // 取消节点唯一的回收协程。
-	wg       sync.WaitGroup       // 等待回收结束。
+	routes   map[string]RouteInfo      // 全部声明的逻辑路由，不持有节点地址或远端工厂。
+	kinds    map[string]*table         // 任一成员类型均可直接找到所属组。
+	services []*serviceRuntime         // 已选中的服务，供轮询使用。
+	router   *router.Router            // 可选的跨节点选址组件。
+	settings *config.Live[routeConfig] // 按来源服务和目标服务配置的路由策略。
+	owner    OwnerResolver             // 固定归属的权威查询，由启动层按需注入。
+	clients  *rpc.ClientCache          // 本机共享的远端连接，选到远端才使用。
+	seconds  atomic.Int64              // 自启动以来经过的真实秒数。
+	cancel   context.CancelFunc        // 取消节点唯一的回收协程。
+	wg       sync.WaitGroup            // 等待回收结束。
 }
 
 type serviceRuntime struct {
@@ -45,15 +49,46 @@ type RouteInfo struct {
 	Policy  router.Policy // 该服务的默认节点选择策略。
 }
 
-func (r *Runtime) Constructor(routes di.Optional[*router.Router], services di.Optional[app.Declarations], clients di.Optional[*rpc.ClientCache]) error {
+// OwnerResolver 仅用于 Direct，调用方无需保存或传递节点身份。
+type OwnerResolver func(context.Context, Ref) (registry.Target, error)
+
+type routeConfig struct {
+	Routes   map[string]map[string]string `yaml:"routes"` // 来源服务 → 目标服务 → 策略。
+	services map[string]router.Policy     // 构建期收集的服务默认策略，供启动和重载时校验。
+}
+
+var policies = map[string]router.Policy{"balanced": router.Balanced, "affinity": router.Affinity, "direct": router.Direct}
+
+func (c *routeConfig) Validate() error {
+	for from, targets := range c.Routes {
+		if _, ok := c.services[from]; !ok || len(targets) == 0 {
+			return fmt.Errorf("actor: invalid route source %q", from)
+		}
+		for to, name := range targets {
+			base, known := c.services[to]
+			policy, ok := policies[name]
+			if !known || !ok || base == router.Direct && policy != router.Direct {
+				return fmt.Errorf("actor: invalid route %s -> %s: %q", from, to, name)
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Runtime) Constructor(routes di.Optional[*router.Router], services di.Optional[app.Declarations],
+	clients di.Optional[*rpc.ClientCache], file di.Optional[*config.Config], owner di.Optional[OwnerResolver],
+) error {
 	r.router = routes.Value
 	r.clients = clients.Value
+	r.owner = owner.Value
 	r.routes = make(map[string]RouteInfo)
-	return services.Value.Range(func(name string, meta any) error {
+	defaults := make(map[string]router.Policy)
+	err := services.Value.Range(func(name string, meta any) error {
 		d, ok := meta.(routeDeclaration)
 		if !ok {
 			return nil
 		}
+		defaults[name] = d.policy
 		for _, kind := range d.kinds {
 			if prev, exists := r.routes[kind]; exists {
 				return fmt.Errorf("actor: duplicate kind %s in %s and %s", kind, prev.Service, name)
@@ -62,6 +97,33 @@ func (r *Runtime) Constructor(routes di.Optional[*router.Router], services di.Op
 		}
 		return nil
 	})
+	if err != nil || file.Value == nil {
+		return err
+	}
+	r.settings, err = config.Section[routeConfig]("actor").WithDefaults(file.Value, func() routeConfig {
+		return routeConfig{services: defaults}
+	})
+	return err
+}
+
+// policy 每次跨组只读一次配置快照。未配置该调用方向时沿用服务声明。
+func (r *Runtime) policy(group *ExecutionGroup, info RouteInfo) router.Policy {
+	if r.settings != nil && group.service != nil {
+		if cfg := r.settings.Get(); cfg != nil {
+			if p, ok := policies[cfg.Routes[group.service.name][info.Service]]; ok {
+				return p
+			}
+		}
+	}
+	return info.Policy
+}
+
+// Close 在所有服务释放后取消路由配置订阅。
+func (r *Runtime) Close() error {
+	if r.settings != nil {
+		return r.settings.Close()
+	}
+	return nil
 }
 
 // LookupRoute 按类型读取静态路由。服务停服只撤下节点，不改变类型归属。

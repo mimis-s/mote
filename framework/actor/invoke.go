@@ -17,7 +17,7 @@ import (
 )
 
 // Invoke 供强类型引用调用。local 是业务方法表达式，remote 使用标准 gRPC 客户端。
-// 同组直接压栈，返回 Local 且无节点身份。跨组返回实际选址，成功后可用于更新会话亲和记录。
+// 同组直接压栈，跨组由 Runtime 管理亲和记录。路由结果只供框架内部观测。
 // 请求只读，调用方和目标均不得在调用结束后继续使用其他执行组持有的可变数据。
 func Invoke[T, In, Out any](c Context, target Ref, req router.Request, in In,
 	local func(T, Context, In) (Out, error),
@@ -43,14 +43,14 @@ func invokeGroup[T, In, Out any](c Context, target Ref, req router.Request, in I
 	remote func(context.Context, grpc.ClientConnInterface, In) (Out, error),
 ) (out Out, route router.Route, err error) {
 	g := c.exec.group
-	if g == nil || g.runtime == nil {
+	if g == nil || g.service == nil {
 		return out, route, ErrForbidden
 	}
-	r := g.runtime
+	r := g.service.runtime
 	if r.router == nil || (req.Method != "" && !validMethod(target.Kind, req.Method)) {
 		return out, route, ErrInvalidRequest
 	}
-	// 生成代码只提供方法路径和本次选址提示，服务归属以本节点声明为准。
+	// 生成代码只提供方法路径，服务归属以本节点声明为准。
 	if req.Service != "" {
 		info, ok := r.LookupRoute(target.Kind)
 		if !ok || info.Service != req.Service {
