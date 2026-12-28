@@ -23,8 +23,10 @@ mote/
 │   ├── registry/                    # 已实现，节点身份、编号租约、服务发布与发现
 │   ├── actor/                       # 运行时，不引用游戏业务包
 │   │   ├── actor.go                 # Actor 生命周期
-│   │   ├── ref.go                   # ActorRef，服务全名与 int64 实例 ID
-│   │   ├── context.go               # ActorContext、请求信息、调用栈与执行权限
+│   │   ├── ref.go                   # 已实现，通用引用和只保存 int64 ID 的强类型引用
+│   │   ├── context.go               # 已实现，调用身份与按需生成的 CallID
+│   │   ├── call.go                  # 已实现，根请求入口、同组调用和错误定义
+│   │   ├── execution.go             # 已实现，执行环境复用、调用栈、重入与过期校验
 │   │   ├── group.go                 # 执行组串行调度与重入检查
 │   │   ├── factory.go               # 工厂注册与依赖装配
 │   │   ├── runtime.go               # 实例激活、调用选路、监督与卸载

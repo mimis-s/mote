@@ -50,11 +50,13 @@ flowchart LR
 
 ### ActorRef 与 ActorContext
 
+已实现[引用、值类型上下文和已激活组员的同步调用](../../framework/actor/README.md)。下述执行组调度、按需激活和跨节点选路仍在规划中。
+
 | 对象 | 保存什么 | 使用期限 |
 | --- | --- | --- |
-| `ActorRef` | `Kind string` 取 Protobuf 服务全名，`ID int64` 指定实例。生成的 `BagRef` 等强类型引用只包装这个值 | 可按值传递、比较和长期保存。创建引用不激活实例，不绑定 Pod、连接、运行时或执行组 |
+| `actor.Ref` | `Kind string` 取 Protobuf 服务全名，`ID int64` 指定实例。强类型引用嵌入 `actor.TypedRef[K]`，只保存 ID，类型参数提供 Kind | 可按值传递、比较和长期保存。创建引用不激活实例，不绑定 Pod、连接、运行时或执行组 |
 | Actor 固定依赖 | [工厂](actor-factory.md)从服务作用域取得的日志、配置、游戏时钟、存储等依赖 | 激活时装配，实例卸载时释放引用 |
-| `ActorContext` | 兼容 Go 的 `context.Context`，提供当前 Actor、直接调用者、入口身份、请求和调用标识。运行时在内部管理执行权限、调用栈与代次 | 每次进入方法获得当前调用的上下文，返回即结束。禁止保存到 Actor 字段或带到其他协程继续操作 Actor |
+| `actor.Context` | 业务方法按值接收，实现 `actor.ActorContext` 与 `context.Context`。同组共享 RequestID，各帧按需取得 CallID，独立令牌控制执行资格 | 每次进入方法获得当前调用的上下文，返回即结束。禁止保存到 Actor 字段或带到其他协程继续操作 Actor |
 
 例如角色 10001 的背包引用为 `(mote.cluster.v1.BagActor, 10001)`。HeroActor 使用相同的 ID 和不同的 Kind。注册策略把二者映射到同一玩家执行组。账号归属、区服、连接所在网关仍要校验。若旧数据中的编号只在单一区服或单个网关内唯一，须先映射到唯一实例 ID。
 
