@@ -77,7 +77,7 @@ func TestGenerateSelectedFiles(t *testing.T) {
 	if strings.Contains(src, "WithRoute") {
 		t.Fatal("业务引用不应暴露选址接口")
 	}
-	for _, want := range []string{"type MapRef struct", "type ActorRef struct", "*bagpb.ConsumeRequest", "*bagpb.ConsumeResponse", "Map_GetCount_FullMethodName", "NewMapClient(conn).GetCount", "UnimplementedMapServer"} {
+	for _, want := range []string{"type MapRef struct", "type ActorRef struct", "*bagpb.ConsumeRequest", "*bagpb.ConsumeResponse", "Map_GetCount_FullMethodName", "NewMapClient(conn).GetCount", "UnimplementedMapServer", "func MapFactory[", "&Map_ServiceDesc, NewMapActorServer"} {
 		if !strings.Contains(src, want) {
 			t.Errorf("缺少 %s", want)
 		}

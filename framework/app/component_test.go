@@ -66,6 +66,38 @@ type testDirectory struct {
 func (d *testDirectory) PublishServices(context.Context, []string) error { return nil }
 func (d *testDirectory) Lost() <-chan error                              { return d.lost }
 
+type testEntrance struct {
+	*probe // 记录启动和回滚顺序。
+}
+
+func (e *testEntrance) BeforePublish(ctx context.Context, fail func(error)) error {
+	fail(e.record(ctx, "open"))
+	return nil
+}
+
+func TestEntranceFailureRollsBackServices(t *testing.T) {
+	var events []string
+	failure := errors.New("入口提前退出")
+	node := di.NewNode()
+	register(t, node, di.SingleProvide(factory[*testEntrance](func() (*testEntrance, error) {
+		return &testEntrance{&probe{name: "node", events: &events, hook: func(_ context.Context, phase string) error {
+			if phase == "open" {
+				return failure
+			}
+			return nil
+		}}}, nil
+	})))
+	register(t, node.Service("player"), di.ScopeProvide(supplyProbe(&probe{name: "player", events: &events})))
+	a := app.New(node)
+	if err := a.Start(context.Background()); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	want := []string{"node.init", "node.start", "player.init", "player.start", "node.open", "player.stop", "node.stop"}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatal(events)
+	}
+}
+
 func TestDuplicateDirectoryRejectedBeforeInit(t *testing.T) {
 	type another struct{ *testDirectory }
 	var events []string

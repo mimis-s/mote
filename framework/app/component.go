@@ -16,6 +16,12 @@ type Component interface {
 	Stop(context.Context) error
 }
 
+// BeforePublisher 在所有组件成功启动后、节点发布前开放节点入口。
+// 同步失败返回错误并回滚。入口运行中异常退出时调用 fail，应用撤下目录并停服。
+type BeforePublisher interface {
+	BeforePublish(ctx context.Context, fail func(error)) error
+}
+
 // Drainer 可选。正常关闭时，所有组件排空后才开始释放资源。
 type Drainer interface {
 	Drain(context.Context) error

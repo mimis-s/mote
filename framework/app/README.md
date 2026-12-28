@@ -94,6 +94,8 @@ func runNode(ctx context.Context, args []string) error {
 
 `a.Ready()` 返回的通道在全部启动成功后关闭。启动失败时通道保持打开，异步启动的调用方也要监听 `Run` 的返回错误。已停止的应用不能重启。
 
+节点级组件可实现 `BeforePublisher`。应用在所有组件的 `Start` 完成后、目录发布前调用 `BeforePublish(ctx, fail)`。[Actor gRPC 入口](../actor/README.md#grpc-服务自动注册)在这里绑定监听端口。同步返回错误会回滚已启动的组件，运行期间遇到不可恢复的入口故障时调用 `fail(err)`，应用会撤下服务并停服。
+
 ## 哪些对象会执行钩子
 
 通过 `Single`、`Scoped`、`Transient` 或对应工厂登记的对象，如果实现了 [Component](component.go)，由应用接管。普通对象无需实现空方法。

@@ -36,7 +36,7 @@ type Application struct {
 	steps     []step        // 按启动顺序保存仍由应用管理的组件。
 	services  []string      // 当前节点实际启用、尚未撤下的服务名称。
 	directory Directory     // 可选的节点级目录，只在所有组件启动成功后发布。
-	loss      error         // 身份失效触发的停服原因。
+	loss      error         // 节点身份失效或入口异常退出触发的停服原因。
 	autoStop  chan error    // 向 Run 返回自动停服结果，排空超时时 done 仍需保持打开。
 
 	mu              sync.Mutex              // 保护启停状态，调用组件方法前释放。
@@ -127,6 +127,10 @@ func (a *Application) Start(ctx context.Context) error {
 	if err == nil {
 		n, err = startSteps(ctx, a.steps)
 	}
+	var failed <-chan error
+	if err == nil {
+		failed, err = a.openEntrances(ctx)
+	}
 	if err == nil && a.directory != nil {
 		err = a.publish(ctx, a.services)
 	}
@@ -137,9 +141,9 @@ func (a *Application) Start(ctx context.Context) error {
 	}
 	if err == nil {
 		a.phase = running
-		if a.directory != nil {
+		if a.directory != nil || failed != nil {
 			a.autoStop = make(chan error, 1)
-			go a.watchDirectory()
+			go a.watchNode(failed)
 		}
 		close(a.ready)
 		a.finish()
@@ -177,25 +181,61 @@ func (a *Application) publish(ctx context.Context, names []string) error {
 	})
 }
 
-func (a *Application) watchDirectory() {
+func (a *Application) openEntrances(ctx context.Context) (<-chan error, error) {
+	var failures chan error
+	for _, s := range a.steps {
+		p, ok := s.component.(BeforePublisher)
+		if !ok || s.scope != a.node {
+			continue
+		}
+		if failures == nil {
+			failures = make(chan error, 1)
+		}
+		fail := func(err error) {
+			if err != nil {
+				select {
+				case failures <- fmt.Errorf("app: %s: %w", s.name, err):
+				default:
+				}
+			}
+		}
+		if err := s.call(ctx, "BeforePublish", func(ctx context.Context) error { return p.BeforePublish(ctx, fail) }); err != nil {
+			return nil, err
+		}
+		select {
+		case err := <-failures:
+			return nil, err
+		default:
+		}
+	}
+	return failures, ctx.Err()
+}
+
+func (a *Application) watchNode(failed <-chan error) {
+	var lost <-chan error
+	if a.directory != nil {
+		lost = a.directory.Lost()
+	}
+	var cause error
 	select {
 	case <-a.done:
 		return
-	case cause := <-a.directory.Lost():
-		if cause == nil {
-			return
-		}
-		a.mu.Lock()
-		a.loss = cause
-		a.mu.Unlock()
-		ctx, cancel := a.cleanupContext(context.Background())
-		defer cancel()
-		err := a.Stop(ctx)
-		if !errors.Is(err, cause) {
-			err = errors.Join(cause, err)
-		}
-		a.autoStop <- err
+	case cause = <-lost:
+	case cause = <-failed:
 	}
+	if cause == nil {
+		return
+	}
+	a.mu.Lock()
+	a.loss = cause
+	a.mu.Unlock()
+	ctx, cancel := a.cleanupContext(context.Background())
+	defer cancel()
+	err := a.Stop(ctx)
+	if !errors.Is(err, cause) {
+		err = errors.Join(cause, err)
+	}
+	a.autoStop <- err
 }
 
 // Stop 取消进行中的启动，或排空并停止所有仍在运行的服务及节点组件。

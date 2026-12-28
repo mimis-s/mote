@@ -22,6 +22,9 @@ sequenceDiagram
     App->>DI: Attach 接管组件
     DI-->>App: 按依赖顺序交接
     App->>C: 逐个 Init、Start
+    opt 节点有外部入口
+        App->>C: BeforePublish 开放监听
+    end
     opt 已登记 Registry
         App->>C: 发布当前节点实际启用的服务
     end
@@ -51,7 +54,7 @@ sequenceDiagram
 | 如何复用 Player 节点、均衡活动请求和指定地图节点 | [Router 三种策略与接入](framework/router/README.md) · [选址压测](framework/router/README.md#选址压测) |
 | 如何接入 gRPC、判断调用结果和批量推送 | [RPC 接入与熔断](framework/transport/rpc/README.md) · [网关推送](framework/transport/rpc/README.md#网关推送) |
 | 如何注册 Actor、复用玩家执行组和分流公共服务请求 | [ActorRuntime 架构图](framework/actor/docs/actor-runtime.svg) · [注册与激活](framework/actor/README.md#注册与激活) · [Runtime 压测](framework/actor/docs/benchmarks.md#runtime-压测) |
-| 如何从 Protobuf 生成 Actor 引用和服务端适配器 | [生成命令](docs/protocol.md#生成和验证) · [背包协议](cmd/protoc-gen-mote/testdata/bag.proto) · [调用示例](framework/actor/README.md#请求分发) |
+| 如何从 Protobuf 生成 Actor 引用和服务端适配器 | [生成命令](docs/protocol.md#生成和验证) · [背包协议](cmd/protoc-gen-mote/testdata/bag.proto) · [调用示例](framework/actor/README.md#请求分发) · [gRPC 自动注册](framework/actor/README.md#grpc-服务自动注册) |
 | 如何调度 Actor、隔离服务额度并处理背压 | [执行组与邮箱架构图](framework/actor/docs/execution-group.svg) · [MMO 压测](framework/actor/docs/benchmarks.md#mmo-调度与背压压测) |
 | 为什么这样设计 | [服务端设计问答](docs/server/summary.md) |
 

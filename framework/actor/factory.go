@@ -37,6 +37,7 @@ type creator func(context.Context, int64) (any, error)
 
 type Member struct {
 	kind     string                               // 对应的 Protobuf 服务全名。
+	grpc     grpcBinding                          // 生成工厂附带的服务端绑定，本地成员留空。
 	key      reflect.Type                         // 启动期合并同类型的依赖声明。
 	provider di.Provider                          // 交给服务容器解析的依赖。
 	bind     func(*di.Container) (creator, error) // 只在服务启动时调用一次。
@@ -162,6 +163,9 @@ func (reg registration) Constructor(r *Runtime, l *Limiter) (*serviceRuntime, er
 				return nil, fmt.Errorf("actor: duplicate kind %s", m.kind)
 			}
 			r.kinds[m.kind] = t
+			if m.grpc != nil {
+				r.bindings = append(r.bindings, m.grpc)
+			}
 		}
 		s.tables = append(s.tables, t)
 	}

@@ -92,6 +92,8 @@ remote := func(ctx context.Context, target registry.Target) error {
 
 ### 服务端与独立拨号
 
+Actor 入口使用 [actor.RegisterGRPC](../../actor/README.md#grpc-服务自动注册) 自动装配。它复用本包的身份校验、监听配置和端口热更新。下面的手动方式适用于自行持有的 Server，请勿与自动入口绑定同一端口。
+
 若需要单独管理连接，可从注册中心快照中的 `InstanceID`、`Generation` 和 `Endpoint` 构造 `rpc.Target`，直接调用 `rpc.Dial`。调用方负责关闭独立客户端。
 
 ```go

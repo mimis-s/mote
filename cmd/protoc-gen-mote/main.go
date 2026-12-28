@@ -47,7 +47,7 @@ func generate(gen *protogen.Plugin) error {
 			if base == "" {
 				base = svc.GoName
 			}
-			for _, name := range []string{base + "Ref", base + "Kind", base + "Handler", "New" + base + "Ref", "New" + base + "ActorServer"} {
+			for _, name := range []string{base + "Ref", base + "Kind", base + "Handler", base + "Factory", "New" + base + "Ref", "New" + base + "ActorServer"} {
 				key := f.GoImportPath.Ident(name)
 				if prev, ok := names[key]; ok {
 					return fmt.Errorf("%s 和 %s 会生成同名标识符 %s", prev, svc.Desc.FullName(), name)
@@ -111,6 +111,11 @@ func service(g *protogen.GeneratedFile, s *protogen.Service, base string) {
 	g.P("// New", base, "ActorServer 创建接收适配器，role 必须从服务端受信身份解析角色。")
 	g.P("func New", base, "ActorServer(r *", actorPkg.Ident("Runtime"), ", role func(", contextPkg.Ident("Context"), ") ", actorPkg.Ident("Role"), ") ", s.GoName, "Server {")
 	g.P("return &", adapter, "{runtime:r, role:role}")
+	g.P("}")
+	g.P()
+	g.P("// ", base, "Factory 将实例构造函数和 gRPC 适配器登记为同一个执行组成员。")
+	g.P("func ", base, "Factory[T, D any, P interface { *T; ", handler, " }](create func(", contextPkg.Ident("Context"), ", int64, *D) (*T, error)) ", actorPkg.Ident("Member"), " {")
+	g.P("return ", actorPkg.Ident("GRPCFactory"), "(create, &", s.GoName, "_ServiceDesc, New", base, "ActorServer)")
 	g.P("}")
 	for _, m := range s.Methods {
 		method(g, m, base)

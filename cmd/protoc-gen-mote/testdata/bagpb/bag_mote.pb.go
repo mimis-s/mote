@@ -42,6 +42,14 @@ func NewBagActorServer(r *actor.Runtime, role func(context.Context) actor.Role) 
 	return &moteBagServer{runtime: r, role: role}
 }
 
+// BagFactory 将实例构造函数和 gRPC 适配器登记为同一个执行组成员。
+func BagFactory[T, D any, P interface {
+	*T
+	BagHandler
+}](create func(context.Context, int64, *D) (*T, error)) actor.Member {
+	return actor.GRPCFactory(create, &BagActor_ServiceDesc, NewBagActorServer)
+}
+
 func (r BagRef) ConsumeItem(c actor.Context, in *ConsumeRequest) (*ConsumeResponse, error) {
 	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: BagActor_ConsumeItem_FullMethodName}, in, BagHandler.ConsumeItem,
 		func(ctx context.Context, conn grpc.ClientConnInterface, input *ConsumeRequest) (*ConsumeResponse, error) {

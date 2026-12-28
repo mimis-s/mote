@@ -10,6 +10,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/mimis-s/mote/framework/app"
+	"github.com/mimis-s/mote/framework/config"
 	"github.com/mimis-s/mote/framework/di"
 	"github.com/mimis-s/mote/framework/registry"
 	"github.com/mimis-s/mote/framework/router"
@@ -410,6 +411,57 @@ func (s testAdapter) Check(ctx context.Context, in *health.HealthCheckRequest) (
 
 func remoteCheck(ctx context.Context, conn grpc.ClientConnInterface, in *health.HealthCheckRequest) (*health.HealthCheckResponse, error) {
 	return health.NewHealthClient(conn).Check(ctx, in)
+}
+
+func TestLocalGRPCBindings(t *testing.T) {
+	// 借用标准服务描述模拟多个生成工厂，验证绑定个数只由本地 Kind 决定。
+	member := func(kind string) Member {
+		desc := health.Health_ServiceDesc
+		desc.ServiceName = kind
+		return GRPCFactory(func(_ context.Context, id int64, _ *testDeps) (*testActor, error) {
+			return &testActor{id: id}, nil
+		}, &desc, func(r *Runtime, _ func(context.Context) Role) health.HealthServer { return testAdapter{r: r} })
+	}
+	player := &declaredService{name: "player", defs: []Definition{{Role: Player, Members: []Member{member("game.Player"), member("game.Bag"), testMember("game.Local")}}}}
+	public := &declaredService{name: "public", defs: []Definition{{Role: Public, Strategy: Spread, PoolSize: 8, Members: []Member{member("game.Activity")}}}}
+	remote := &declaredService{name: "map", defs: []Definition{{Role: Public, Members: []Member{member("game.Map")}}}}
+	b := app.NewBuilder().WithMode(app.Cluster).WithServices("player", "public").AddService(player, public, remote).Add(di.Single[*Runtime]())
+	registry.Register(b, registry.Config{Endpoint: "localhost:9100", Redis: registry.RedisConfig{Addrs: []string{miniredis.RunT(t).Addr()}}})
+	listens := 0
+	actorReady := false
+	RegisterGRPC(b, GRPCOptions{
+		Authorize: func(context.Context, string, *wire.Call) error { return nil },
+		Role:      func(context.Context) Role { return Gateway },
+		Listen: func(*config.Live[rpc.Config]) (net.Listener, error) {
+			listens++
+			r, err := di.Resolve[*Runtime](player.scope)
+			if err != nil {
+				return nil, err
+			}
+			actorReady = len(r.kinds["game.Activity"].slots) == 8 && r.kinds["game.Player"].service.started
+			return bufconn.Listen(4096), nil
+		},
+	})
+	a, err := b.Build()
+	check(t, err)
+	ctx := context.Background()
+	defer a.Stop(ctx)
+	check(t, a.Start(ctx))
+	host, err := di.Resolve[*grpcHost](player.scope)
+	check(t, err)
+	if host.server == nil || listens != 1 || !actorReady || remote.scope != nil {
+		t.Fatal("未按本机启用范围完成预热和监听")
+	}
+	info := host.server.GetServiceInfo()
+	if len(info) != 3 {
+		t.Fatal(info)
+	}
+	for _, kind := range []string{"game.Player", "game.Bag", "game.Activity"} {
+		if _, ok := info[kind]; !ok {
+			t.Fatalf("未绑定 %s", kind)
+		}
+	}
+	check(t, a.Stop(ctx))
 }
 
 func TestRuntimeRouteRPC(t *testing.T) {

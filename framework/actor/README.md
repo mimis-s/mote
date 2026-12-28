@@ -108,20 +108,7 @@ actor:
 
 省略配置时沿用目标服务的 Go 声明。启动和热更新时校验服务名及策略，配置错误会阻止启动或保留上次生效的配置。选址在发送之前完成，业务报错或 RPC 结果未知时不会自动重放。
 
-`BagRef` 仅占 8 字节。方法自动填充 gRPC 路径。服务端实现 `pb.BagHandler`，将工厂与适配器分别登记到服务声明和 gRPC Server。
-
-```go
-// 编译期校验业务方法签名。
-var _ pb.BagHandler = (*BagActor)(nil)
-
-// 在 Declare 中加入 Player 执行组，newBag 是业务构造函数。
-member := actor.Factory(pb.BagKind, newBag)
-
-// gRPC Server 已安装 rpc.ServerOptions，roleFromPeer 从已认证的对端解析角色。
-pb.RegisterBagActorServer(server, pb.NewBagActorServer(runtime, roleFromPeer))
-```
-
-`roleFromPeer` 的类型为 `func(context.Context) actor.Role`。缺少解析函数或角色无效时拒绝请求。不要从客户端提供的请求字段推断角色。服务端适配器通过 `actor.Receive` 调用目标实例，详见[可运行测试](../../cmd/protoc-gen-mote/invoke_test.go)。请求对象按只读使用，响应应与目标 Actor 的可变状态隔离。
+`BagRef` 仅占 8 字节。方法自动填充 gRPC 路径。请求对象按只读使用，响应应与目标 Actor 的可变状态隔离。
 
 - 只有成员表未命中才进入 Router。重入、类型错误、业务返回的 `ErrNotMember` 都直接返回。单独使用底层 `actor.Run` 时没有绑定 Runtime，只支持同组调用。
 - 远端框架错误可用 `errors.Is` 判断，保留 gRPC 状态码及 `rpc.StageOf` 投递阶段。普通业务错误不会仅因状态码相同而被识别成 Actor 错误。
@@ -139,6 +126,40 @@ pb.RegisterBagActorServer(server, pb.NewBagActorServer(runtime, roleFromPeer))
 `Handler` 在获得执行权后收到当前实例和 Context，二者仅限本次同步调用使用。逻辑身份、活跃栈和 16 层预算跨进程延续，槽号和执行权留在本机。跨节点上游必须通过 RPC 的 `Authorize` 验证角色、会话及归属，业务适配器负责调用具体的 Protobuf 方法。可运行示例见 [本地分发与 gRPC 回环测试](dispatch_test.go)。
 
 停服时先撤下目录，服务拒绝新准入并等待正在执行的请求、激活和回收结束。等待超时保留服务依赖，可重试 `StopService` 或 `Stop`。节点关闭时按服务注册的逆序逐个排空，建议按公共服务、Player、Gateway 顺序注册，让入口先停止。
+
+## gRPC 服务自动注册
+
+在 `Service.Declare` 中使用生成的工厂。将原先的 `actor.Factory(pb.BagKind, newBag)` 改成 `pb.BagFactory(newBag)`，移除手写的 `pb.RegisterBagActorServer`。生成工厂会在编译时检查 `*BagActor` 是否实现 `pb.BagHandler`。只供本地调用的成员仍用 `actor.Factory`。
+
+```go
+func (PlayerService) Declare() (app.Declaration, error) {
+    return actor.Declare(router.Balanced, actor.Definition{
+        Role: actor.Player, Strategy: actor.Keyed,
+        Members: []actor.Member{
+            actor.Factory("game.Player", newPlayer),
+            pb.BagFactory(newBag),
+        },
+    })
+}
+```
+
+在节点启动层一次性配置入口。下例假设已登记 Runtime、Registry 和服务。客户端仍使用 Router 和 ClientCache，见 [RPC 接入](../transport/rpc/README.md)。
+
+```go
+rpc.RegisterFromConfig(b) // 已登记时复用，不重复添加。
+actor.RegisterGRPC(b, actor.GRPCOptions{
+    Authorize: authorize,
+    Role:      roleFromPeer,
+    Options:   []grpc.ServerOption{grpc.Creds(serverCreds)},
+})
+```
+
+- `Authorize` 使用 `rpc.Authorize` 校验受信对端、方法、调用栈及业务代次。`Role` 通过 `func(context.Context) actor.Role` 从服务端已认证身份解析角色。不要从请求字段推断角色。本机需要监听时，缺少任一回调都会导致启动失败。
+- 集群中，每个节点仅为本机启用的生成工厂登记适配器。一个 Kind 注册一次，与 Keyed 实例数或 Spread 槽数无关。单点或只有本地工厂的节点不建 Server、不占端口。
+- 所有服务预热后才启动 `rpc.Listen`，监听成功后发布服务目录。端口占用会回滚启动。运行中监听异常退出会撤下节点并停服。
+- 单独停止 Service 时，已有连接上的新请求会收到未执行标记，其他服务继续运行。整个节点停服时排空请求并关闭共享 Server。
+
+[自动注册实现](grpc.go) · [真实 TCP 回环、回滚与停服测试](../../cmd/protoc-gen-mote/grpc_test.go) · [生成命令](../../docs/protocol.md#生成和验证)
 
 ## 组内调用
 

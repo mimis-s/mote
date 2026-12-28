@@ -22,6 +22,7 @@ type Runtime struct {
 	routes   map[string]RouteInfo      // 全部声明的逻辑路由，不持有节点地址或远端工厂。
 	kinds    map[string]*table         // 任一成员类型均可直接找到所属组。
 	services []*serviceRuntime         // 已选中的服务，供轮询使用。
+	bindings []grpcBinding             // 本节点启用的 gRPC 适配器，按服务和成员声明顺序排列。
 	router   *router.Router            // 可选的跨节点选址组件。
 	settings *config.Live[routeConfig] // 按来源服务和目标服务配置的路由策略。
 	owner    OwnerResolver             // 固定归属的权威查询，由启动层按需注入。

@@ -97,7 +97,7 @@ func (s *gameService) Declare() (app.Declaration, error) {
 	}
 	return actor.Declare(router.Balanced,
 		actor.Definition{Role: actor.Player, Members: []actor.Member{
-			actor.Factory(pb.BagKind, func(context.Context, int64, *struct{}) (*bag, error) {
+			pb.BagFactory(func(context.Context, int64, *struct{}) (*bag, error) {
 				return &bag{remaining: 10}, nil
 			}),
 		}})
