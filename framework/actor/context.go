@@ -30,7 +30,16 @@ type Context struct {
 func (c Context) Deadline() (time.Time, bool) { return c.parent.Deadline() }
 func (c Context) Done() <-chan struct{}       { return c.parent.Done() }
 func (c Context) Err() error                  { return c.parent.Err() }
-func (c Context) Value(key any) any           { return c.parent.Value(key) }
+
+type actorContextKey struct{}
+
+func (c Context) Value(key any) any {
+	// 即使业务用 WithTimeout 包装当前帧，也不能通过组入口重新排队。
+	if key == (actorContextKey{}) {
+		return true
+	}
+	return c.parent.Value(key)
+}
 
 // Self 返回当前 Actor。身份读取在调用帧失效或被占用时返回零值。
 func (c Context) Self() Ref {

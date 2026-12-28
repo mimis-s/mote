@@ -22,6 +22,9 @@ type execution struct {
 	active   atomic.Uint64   // 当前有效令牌，只有取得执行权才能访问其余字段。
 	sequence uint64          // 归还对象池时保留，防止旧 Context 在新请求中重新生效。
 	request  Request         // 只读的入口信息，退出时解除对成员表的引用。
+	group    *ExecutionGroup // 所属执行组，底层 Run 不绑定组。
+	previous *execution      // 跨组同步调用期间挂起的上游，返回前保持独占。
+	base     int             // 上游尚未退出的帧数，跨组共用深度预算。
 	frames   [MaxDepth]frame // 兄弟调用复用同一槽位。
 	depth    int             // 当前活跃路径的长度，包含根帧。
 }
@@ -29,9 +32,13 @@ type execution struct {
 var executions = sync.Pool{New: func() any { return new(execution) }}
 
 // begin 和 finish 配对管理根请求。只有已清理且仍有可用令牌的环境才能入池。
-func begin(parent context.Context, req *Request) Context {
+func begin(parent context.Context, req *Request, group *ExecutionGroup, previous *execution) Context {
 	e := executions.Get().(*execution)
 	e.request = *req
+	e.group, e.previous = group, previous
+	if previous != nil {
+		e.base = previous.base + previous.depth
+	}
 	return e.push(parent, req.Self, req.CallID)
 }
 
@@ -41,6 +48,7 @@ func (c Context) finish() bool {
 	}
 	e := c.exec
 	e.request = Request{}
+	e.group, e.previous, e.base = nil, nil, 0
 	if e.sequence < lastToken {
 		executions.Put(e)
 	}
@@ -57,7 +65,7 @@ func (c Context) release() bool { return c.exec.active.CompareAndSwap(busy, c.to
 
 // lookup 只检查活跃路径。已返回的兄弟调用不会阻止同一个 Actor 再次进入。
 func (e *execution) lookup(target Ref) (any, error) {
-	if e.depth == MaxDepth {
+	if e.base+e.depth == MaxDepth {
 		return nil, ErrDepth
 	}
 	for i := 0; i < e.depth; i++ {

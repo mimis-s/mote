@@ -1,6 +1,6 @@
 # Mote
 
-Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号、服务发现、gRPC 传输和 Actor 同组调用基础。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。Actor 调度、MongoDB、网关、MQ 和 Phaser 客户端仍在设计中。
+Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号、服务发现、节点选路、gRPC 传输、Actor 执行组与邮箱调度。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。Actor 实例管理、MongoDB、网关、MQ 和 Phaser 客户端仍在设计中。
 
 ## 服务端分层架构
 
@@ -48,8 +48,9 @@ sequenceDiagram
 | 如何快进、暂停游戏时间，测试跨天刷新 | [GameClock 单点调时](framework/clock/README.md) · [Redis 集群同步](framework/clock/README.md#集群同步) |
 | 如何生成业务 ID、划分机器编号范围 | [UID 单点接入与集群授权](framework/uid/README.md) |
 | 如何发布节点、查询服务和管理 MachineID 租约 | [Registry 接入与架构图](framework/registry/README.md) · [三种后端压测](framework/registry/README.md#三种后端压测) |
+| 如何复用 Player 节点、均衡活动请求和指定地图节点 | [Router 三种策略与接入](framework/router/README.md) · [选址压测](framework/router/README.md#选址压测) |
 | 如何接入 gRPC、判断调用结果和批量推送 | [RPC 接入与熔断](framework/transport/rpc/README.md) · [网关推送](framework/transport/rpc/README.md#网关推送) |
-| 如何引用 Actor、传递调用身份并防止重入 | [ActorRef 与 ActorContext](framework/actor/README.md) · [同组调用压测](framework/actor/README.md#同组调用压测) |
+| 如何调度 Actor、隔离服务额度并处理背压 | [Actor 接入](framework/actor/README.md) · [执行组与邮箱架构图](framework/actor/execution-group.svg) · [MMO 压测](framework/actor/README.md#mmo-调度与背压压测) |
 | 为什么这样设计 | [服务端设计问答](docs/server/summary.md) |
 
 使用 Go 1.22 或更高版本，在仓库根目录运行 `go test ./...`。并发检查用 `go test -race ./...`。

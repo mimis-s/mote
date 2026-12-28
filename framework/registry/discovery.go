@@ -28,6 +28,7 @@ type Target struct {
 
 // Snapshot 是一次选址使用的不可变目录。下一次选址应重新取得快照。
 type Snapshot struct {
+	self     uint16                // 当前租约的机器编号，单点为 0。
 	byID     map[uint16]*Node      // 两种索引引用同一份不可变节点数据。
 	services map[string]*nodeGroup // 服务索引，空名称包含全部节点。
 }
@@ -65,6 +66,19 @@ func (s Snapshot) At(service string, index int) (Target, bool) {
 func (s Snapshot) Lookup(id uint16) (Target, bool) {
 	n := s.byID[id]
 	if n == nil {
+		return Target{}, false
+	}
+	return target(*n), true
+}
+
+// LocalID 返回本进程的机器编号，仅用于判断同一快照中的候选是否在本地。
+func (s Snapshot) LocalID() uint16 { return s.self }
+
+// Match 校验服务和完整进程身份。地址以目录为准，不能沿用会话中的旧地址。
+func (s Snapshot) Match(service string, want Target) (Target, bool) {
+	n := s.byID[want.MachineID]
+	if n == nil || n.Generation != want.Generation || n.InstanceID != want.InstanceID ||
+		!slices.Contains(n.Services, service) {
 		return Target{}, false
 	}
 	return target(*n), true
@@ -154,7 +168,7 @@ func (d *directory) publish(confirmed time.Time, stale bool) {
 		all.add(n)
 	}
 	slices.SortFunc(all.nodes, func(a, b *Node) int { return int(a.MachineID) - int(b.MachineID) })
-	s := Snapshot{byID: byID, services: map[string]*nodeGroup{"": all}}
+	s := Snapshot{self: d.self, byID: byID, services: map[string]*nodeGroup{"": all}}
 	for _, n := range all.nodes {
 		for _, name := range n.Services {
 			if name == "" {

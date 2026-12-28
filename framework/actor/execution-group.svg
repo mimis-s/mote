@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1100" viewBox="0 0 1120 1100" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">Mote · ExecutionGroup 与 Mailbox 调度设计</title>
+  <desc id="desc">客户端命令和玩家事件汇入 Gateway 按玩家维护的唯一业务邮箱。Gateway 每次只向同一玩家派发一条请求。Player 执行组直接执行，同组 Actor 共用执行权。公会、地图和比赛各有自己的执行组与邮箱。公共服务通过事件回到 Gateway，不能直接调用玩家。</desc>
+  <defs>
+    <style>
+      text { font: 20px "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; fill:#17324f }
+      .title { font-size:33px; font-weight:700; fill:#fff }
+      .light { fill:#dbeafe }
+      .heading { font-size:25px; font-weight:700 }
+      .strong { font-weight:700 }
+      .small { font-size:18px; fill:#465f79 }
+      .middle { text-anchor:middle }
+      .blue { fill:#1958a4 }
+      .green { fill:#006b62 }
+      .orange { fill:#994809 }
+      .purple { fill:#6244a5 }
+      .panel { fill:#fff; stroke:#cedceb; stroke-width:1.6 }
+      .icon,.flow,.event,.direct { fill:none; stroke-linecap:round; stroke-linejoin:round; stroke-width:2.7 }
+      .icon { stroke:currentColor; stroke-width:2.4 }
+      .flow { stroke:#346eb0; marker-end:url(#normal) }
+      .event { stroke:#bd630e; stroke-dasharray:8 7; marker-end:url(#back) }
+      .direct { stroke:#0f8377; marker-end:url(#local) }
+    </style>
+    <linearGradient id="navy" x2="1" y2=".3"><stop stop-color="#102d52"/><stop offset="1" stop-color="#1c497e"/></linearGradient>
+    <marker id="normal" markerWidth="12" markerHeight="12" refX="10" refY="6" markerUnits="userSpaceOnUse" orient="auto"><path fill="#346eb0" d="M0 0 12 6 0 12Z"/></marker>
+    <marker id="back" markerWidth="12" markerHeight="12" refX="10" refY="6" markerUnits="userSpaceOnUse" orient="auto"><path fill="#bd630e" d="M0 0 12 6 0 12Z"/></marker>
+    <marker id="local" markerWidth="12" markerHeight="12" refX="10" refY="6" markerUnits="userSpaceOnUse" orient="auto"><path fill="#0f8377" d="M0 0 12 6 0 12Z"/></marker>
+    <g id="mail">
+      <rect width="286" height="130" rx="14" fill="#f6f3ff" stroke="#d4c9ee" stroke-width="1.5"/>
+      <g transform="translate(48 23)" fill="#8869c6">
+        <rect width="12" height="22" rx="3"/><rect x="17" width="12" height="22" rx="3" opacity=".7"/><rect x="34" width="12" height="22" rx="3" opacity=".4"/>
+      </g>
+      <text x="168" y="41" class="middle purple strong">Mailbox</text>
+      <path d="M23 64H263" stroke="#d4c9ee" stroke-width="1.5"/>
+    </g>
+  </defs>
+
+  <rect width="1120" height="1100" rx="22" fill="#f4f8fd"/>
+  <path d="M22 0H1098Q1120 0 1120 22V110H0V22Q0 0 22 0" fill="url(#navy)"/>
+  <text x="36" y="48" class="title">ExecutionGroup 与 Mailbox</text>
+  <text x="38" y="85" class="light">Mailbox 决定消息的处理顺序，ExecutionGroup 保证同组一次只执行一个请求。</text>
+  <rect x="939" y="30" width="144" height="48" rx="24" fill="#284f7d" stroke="#94b3d9"/>
+  <text x="1011" y="61" class="middle strong light">调度设计</text>
+
+  <!-- 玩家命令和业务事件在网关汇合。 -->
+  <rect class="panel" x="108" y="138" width="980" height="274" rx="20"/>
+  <rect x="133" y="159" width="46" height="36" rx="10" fill="#deedff"/>
+  <text x="156" y="184" class="middle blue strong">01</text>
+  <text x="194" y="185" class="heading">Gateway · 玩家入口</text>
+  <text x="1058" y="184" text-anchor="end" class="blue strong">Queued · 按玩家排队</text>
+
+  <rect x="135" y="218" width="259" height="74" rx="12" fill="#eef5ff" stroke="#c3d9f6"/>
+  <g class="icon" color="#2366b5" transform="translate(155 242)">
+    <rect width="34" height="26" rx="4"/><path d="M0 8H34M6 4H7M11 4H12M9 14L13 17 9 20M18 20H24"/>
+  </g>
+  <text x="208" y="248" class="strong blue">客户端命令</text>
+  <text x="208" y="274" class="small">SessionActor</text>
+  <rect x="135" y="310" width="259" height="74" rx="12" fill="#fff5e7" stroke="#eed1ab"/>
+  <g class="icon" color="#ab550b" transform="translate(155 335)">
+    <rect width="34" height="24" rx="4"/><path d="M2 3L17 14 32 3"/>
+  </g>
+  <text x="208" y="340" class="strong orange">玩家业务事件</text>
+  <text x="208" y="366" class="small">MQ / 本地投递</text>
+  <path class="flow" d="M395 255H452"/>
+  <path class="event" d="M395 347H452"/>
+
+  <rect x="456" y="218" width="605" height="166" rx="14" fill="#f4f9ff" stroke="#bcd4f3" stroke-width="1.5"/>
+  <text x="478" y="251" class="blue strong">Mailbox · 玩家 10001 的唯一业务邮箱</text>
+  <g class="middle">
+    <rect x="478" y="269" width="126" height="54" rx="9" fill="#245eaa"/>
+    <text x="541" y="303" class="strong" style="fill:#fff">英雄升级</text>
+    <path class="flow" d="M616 296H651"/>
+    <rect x="665" y="269" width="119" height="54" rx="9" fill="#deebfd"/>
+    <text x="724" y="303" class="blue">使用道具</text>
+    <rect x="792" y="269" width="119" height="54" rx="9" fill="#ffebd2"/>
+    <text x="851" y="303" class="orange">发放奖励</text>
+    <rect x="919" y="269" width="119" height="54" rx="9" fill="#deebfd"/>
+    <text x="978" y="303" class="blue">装备强化</text>
+    <text x="541" y="360" class="blue strong">执行中</text>
+    <text x="851" y="360" class="small">按入队顺序等待 · 按需启动消费协程</text>
+  </g>
+
+  <!-- 单点与集群共用相同的玩家执行组准入规则。 -->
+  <path class="flow" d="M598 413V479"/>
+  <text x="574" y="453" text-anchor="end" class="blue strong">每位玩家最多一个在途请求</text>
+  <text x="622" y="453" class="small">同进程本地调用 · 跨节点 gRPC</text>
+
+  <rect class="panel" x="108" y="483" width="980" height="236" rx="20"/>
+  <rect x="133" y="505" width="46" height="36" rx="10" fill="#d8f2ee"/>
+  <text x="156" y="530" class="middle green strong">02</text>
+  <text x="194" y="531" class="heading">Player · ExecutionGroup</text>
+  <text x="1058" y="530" text-anchor="end" class="green strong">Direct · 组忙时返回 Busy</text>
+  <rect x="135" y="560" width="926" height="91" rx="14" fill="#effbf8" stroke="#b4e0d7" stroke-width="1.5"/>
+  <g class="middle">
+    <rect x="156" y="577" width="231" height="57" rx="11" fill="#fff" stroke="#8dcfc3"/>
+    <text x="271" y="613" class="strong green">PlayerActor</text>
+    <path class="direct" d="M397 605H471"/>
+    <rect x="482" y="577" width="232" height="57" rx="11" fill="#fff" stroke="#8dcfc3"/>
+    <text x="598" y="613" class="strong green">HeroActor</text>
+    <path class="direct" d="M724 605H798"/>
+    <rect x="809" y="577" width="231" height="57" rx="11" fill="#fff" stroke="#8dcfc3"/>
+    <text x="924" y="613" class="strong green">BagActor</text>
+    <text x="598" y="692" class="green">玩家 10001 · 组员共享执行权 · 同一协程同步调用 · 无需再次排队</text>
+  </g>
+  <path class="flow" d="M598 720V782"/>
+  <text x="574" y="758" text-anchor="end" class="blue strong">按业务需要调用目标组</text>
+  <text x="622" y="758" class="small">跨组同步等待 · 沿用请求截止时间</text>
+
+  <!-- 每个公共执行组独立串行消费，同级分组可以并行。 -->
+  <rect class="panel" x="108" y="786" width="980" height="274" rx="20"/>
+  <rect x="133" y="808" width="46" height="36" rx="10" fill="#ece5fc"/>
+  <text x="156" y="833" class="middle purple strong">03</text>
+  <text x="194" y="834" class="heading">公共服务 · 独立执行组</text>
+  <text x="1058" y="833" text-anchor="end" class="purple strong">Queued · 每组独立排队</text>
+  <use href="#mail" x="135" y="865"/>
+  <use href="#mail" x="455" y="865"/>
+  <use href="#mail" x="775" y="865"/>
+  <g class="middle strong">
+    <text class="strong" x="278" y="970">GuildActor · 公会</text>
+    <text class="strong" x="598" y="970">MapActor · 地图</text>
+    <text class="strong" x="918" y="970">MatchActor · 比赛</text>
+  </g>
+  <text x="598" y="1035" class="middle purple">组内串行，组间可并行。公共服务互调时，目标组繁忙则立即返回 Busy。</text>
+  <path class="event" d="M107 932H75Q54 932 54 911V368Q54 347 75 347H131"/>
+  <g transform="translate(54 639) rotate(-90)">
+    <rect x="-212" y="-23" width="424" height="46" rx="23" fill="#fff5e7" stroke="#eed1ab"/>
+    <text y="7" class="middle orange strong">修改玩家状态的事件必须经 Gateway</text>
+  </g>
+</svg>

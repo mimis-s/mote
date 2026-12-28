@@ -38,8 +38,11 @@ func Run(parent context.Context, req Request, handle func(Context) error) (err e
 	if err := req.prepare(parent); err != nil {
 		return err
 	}
+	return run(parent, &req, handle, nil, nil)
+}
 
-	root := begin(parent, &req)
+func run(parent context.Context, req *Request, handle func(Context) error, group *ExecutionGroup, previous *execution) (err error) {
+	root := begin(parent, req, group, previous)
 	defer func() {
 		if !root.finish() {
 			err = ErrInactive

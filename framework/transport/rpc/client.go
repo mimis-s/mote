@@ -107,6 +107,30 @@ func (c *Client) key(method string) string {
 	return method
 }
 
+func (c *Client) limit(cfg *Config) int64 {
+	if c.policy.MaxInFlight != 0 {
+		return int64(c.policy.MaxInFlight)
+	}
+	return int64(cfg.MaxInFlight)
+}
+
+// RouteLoad 返回本客户端的在途一元请求数和指定方法能否尝试调用。
+// 只读检查不占额度和半开探测资格，实际调用仍须经过准入。
+func (c *Client) RouteLoad(method string) (int64, bool) {
+	n := c.inFlight.Load()
+	if c.closed.Load() || n >= c.limit(current(c.policy.Live)) {
+		return n, false
+	}
+	if x, ok := c.breakers.Load(c.key(method)); ok {
+		b := x.(*breaker)
+		b.mu.Lock()
+		ready := b.state == Closed || !b.probing && !time.Now().Before(b.retryAt)
+		b.mu.Unlock()
+		return n, ready
+	}
+	return n, true
+}
+
 func (c *Client) Stats(method string) Stats {
 	var s Stats
 	if x, ok := c.breakers.Load(c.key(method)); ok {
@@ -200,16 +224,13 @@ func (c *Client) unary(parent context.Context, method string, req, reply any, cc
 		return err
 	}
 	cfg := current(c.policy.Live)
-	limit, timeout := c.policy.MaxInFlight, c.policy.Timeout
-	if limit == 0 {
-		limit = cfg.MaxInFlight
-	}
+	limit, timeout := c.limit(cfg), c.policy.Timeout
 	if timeout == 0 {
 		timeout = cfg.Timeout
 	}
 	for {
 		n := c.inFlight.Load()
-		if n >= int64(limit) {
+		if n >= limit {
 			return c.finish(&a, NotExecuted, ignored, ErrBusy)
 		}
 		if c.inFlight.CompareAndSwap(n, n+1) {

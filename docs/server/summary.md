@@ -57,6 +57,14 @@ gRPC 定位服务和方法，引用再指定具体实例。业务只写一次 `b
 
 不用。Gateway 按玩家排队，Player Pod 在同一执行组内直接调用。调用返回后可再次进入同一个 Actor，尚未出栈时禁止重入。[Actor 架构](architecture.md)
 
+**为什么玩家可以换 Pod，地图却不能随意换？**
+
+Player 的只读缓存可以重建，Gateway 用 `Affinity` 优先复用原节点。地图持有实时状态，业务用 `Direct` 指定节点，失效时自行恢复。可由任意副本处理的活动查询走 `Balanced`。[Router 只选节点](deployment.md#router-节点选择)，实例由目标节点选择，ActorRef 保持不变。
+
+**没有中央调度器，怎么避免协程无限增加？**
+
+每个服务共享一个 [Limiter](../../framework/actor/README.md#服务额度与热更新)。空闲邮箱先取得额度再启动消费协程，清空后归还。额度不足直接拒绝，已有消费者的邮箱仍受单组和服务总积压上限约束。持续繁忙的组可能长期占用额度，首版不保证严格公平。
+
 **Player 注册事件处理方法，会绕过 Gateway 吗？**
 
 不会。外部玩家事件由 Gateway 订阅和投递，Player 只登记处理方法。组内通知使用当前玩家独享的 `LocalEventBus`，不能跨组或订阅 MQ。[玩家事件边界](architecture.md#玩家事件边界)

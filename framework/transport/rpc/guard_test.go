@@ -18,6 +18,52 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestRouteLoad(t *testing.T) {
+	c := &Client{policy: Policy{MaxInFlight: 2}}
+	check := func(want int64, available bool) {
+		t.Helper()
+		if n, ok := c.RouteLoad("call"); n != want || ok != available {
+			t.Fatal(n, ok)
+		}
+	}
+	check(0, true)
+	c.inFlight.Store(2)
+	check(2, false)
+	c.inFlight.Store(1)
+	b := &breaker{state: Open, retryAt: time.Now().Add(time.Hour)}
+	c.breakers.Store("call", b)
+	check(1, false)
+	if _, ok := c.RouteLoad("other"); !ok {
+		t.Fatal("不同方法应隔离熔断")
+	}
+	b.retryAt = time.Now().Add(-time.Second)
+	check(1, true)
+	if b.probing || b.state != Open {
+		t.Fatal("读取负载不能改变熔断状态")
+	}
+	if _, ok := b.acquire(time.Now()); !ok {
+		t.Fatal("实际调用应能取得探测资格")
+	}
+	check(1, false)
+	b.probing = false
+	check(1, true)
+	c.closed.Store(true)
+	check(1, false)
+}
+
+func TestCanReroute(t *testing.T) {
+	for _, cause := range []error{ErrOpen, ErrBusy, ErrClosed} {
+		rejected := &deliveryError{NotExecuted, cause}
+		if !CanReroute(rejected) || CanReroute(cause) || CanReroute(&deliveryError{Unknown, cause}) ||
+			CanReroute(&deliveryError{Completed, cause}) || CanReroute(errors.Join(rejected, context.Canceled)) {
+			t.Fatal(cause)
+		}
+	}
+	if CanReroute(&deliveryError{NotExecuted, context.Canceled}) || CanReroute(nil) {
+		t.Fatal("取消或已成功的请求不应重试")
+	}
+}
+
 func TestInvalidClientOptions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

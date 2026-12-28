@@ -65,6 +65,13 @@ func StageOf(err error) Stage {
 	return Unknown
 }
 
+// CanReroute 只认可本次 RPC 客户端在发送前的准入拒绝。
+// 不沿错误链查找，避免把下游失败或聚合错误误判为本次调用尚未执行。
+func CanReroute(err error) bool {
+	e, ok := err.(*deliveryError)
+	return ok && e.stage == NotExecuted && (e.cause == ErrOpen || e.cause == ErrBusy || e.cause == ErrClosed)
+}
+
 // Reject 只供已认证的服务端在进入业务前返回。
 func Reject(code codes.Code, reason string) error {
 	switch code {

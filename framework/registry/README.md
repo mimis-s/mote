@@ -14,7 +14,7 @@
 
 ## 服务发现架构
 
-`Registry.Start` 在取得机器编号后等待首次全量同步，成功后才允许服务启动。`Discover` 和 `Snapshot` 都只访问本地目录。图中的 Router 和 RPC 为后续接入示意。
+`Registry.Start` 在取得机器编号后等待首次全量同步，成功后才允许服务启动。`Discover` 和 `Snapshot` 都只访问本地目录。[Router](../router/README.md) 用 `Snapshot.Match` 校验服务与节点身份，用 `LocalID` 判断所选节点是否为本机。
 
 ![Registry 单份快照、三种后端同步与 Kubernetes 续租隔离](registry-discovery.svg)
 

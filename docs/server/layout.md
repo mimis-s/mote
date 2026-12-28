@@ -27,10 +27,11 @@ mote/
 │   │   ├── context.go               # 已实现，调用身份与按需生成的 CallID
 │   │   ├── call.go                  # 已实现，根请求入口、同组调用和错误定义
 │   │   ├── execution.go             # 已实现，执行环境复用、调用栈、重入与过期校验
-│   │   ├── group.go                 # 执行组串行调度与重入检查
+│   │   ├── group.go                 # 已实现，组员管理、跨组准入与排空
+│   │   ├── mailbox.go               # 已实现，有界 FIFO、按需消费与控制消息预留
+│   │   ├── limiter.go               # 已实现，服务级并发和积压额度、热更新
 │   │   ├── factory.go               # 工厂注册与依赖装配
 │   │   ├── runtime.go               # 实例激活、调用选路、监督与卸载
-│   │   ├── mailbox.go               # 有界队列、串行处理、背压
 │   │   ├── timer.go                 # 定时投递和取消
 │   │   └── transport.go             # 定向投递、请求响应和事件接口
 │   ├── transport/
@@ -38,8 +39,8 @@ mote/
 │   │   ├── rpc/                     # 已实现，gRPC 拦截器、熔断、并发保护与自适应批推
 │   │   │   └── wire/                # 框架内部调用元数据与网关流的生成代码
 │   │   └── mq/                      # 发布、确认、重试和失败队列
+│   ├── router/                      # 已实现，节点选择，支持 Affinity、Balanced、Direct
 │   ├── cluster/
-│   │   ├── router.go                # 按归属选址，直接读取 Registry.Snapshot
 │   │   ├── lease.go                 # 分片分配、续租、代次检查
 │   │   └── drain.go                 # 就绪状态、排空和接管
 │   └── storage/                     # 通用连接管理，不含游戏集合定义
