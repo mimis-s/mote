@@ -74,7 +74,7 @@ type Validator interface {
 // 例如 di.ScopeProvide(config.Section[PlayerConfig]("player"))。
 type Section[T any] string
 
-func (s Section[T]) decode(path string, doc *snapshot) (result *T, err error) {
+func (s Section[T]) decode(path string, doc *snapshot, defaults func() T) (result *T, err error) {
 	// 自定义反序列化与校验发生异常时，首次构建和热更新都应返回配置段名称。
 	defer func() {
 		if cause := recover(); cause != nil {
@@ -85,6 +85,9 @@ func (s Section[T]) decode(path string, doc *snapshot) (result *T, err error) {
 		return nil, fmt.Errorf("config: section %q requires a struct type, got %v", s, reflect.TypeFor[T]())
 	}
 	node, ok := doc.sections[string(s)]
+	if !ok && defaults != nil {
+		node, ok = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}, true
+	}
 	if !ok {
 		return nil, fmt.Errorf("config: %s: missing section %q", path, s)
 	}
@@ -100,6 +103,9 @@ func (s Section[T]) decode(path string, doc *snapshot) (result *T, err error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	value := new(T)
+	if defaults != nil {
+		*value = defaults()
+	}
 	if err := decoder.Decode(value); err != nil {
 		return nil, fmt.Errorf("config: %s: section %q: %w", path, s, err)
 	}

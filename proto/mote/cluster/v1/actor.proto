@@ -1,0 +1,23 @@
+syntax = "proto3";
+package mote.cluster.v1;
+option go_package = "github.com/mimis-s/mote/framework/transport/rpc/wire";
+
+message Reference {
+  string kind = 1; // Protobuf 服务全名。
+  int64 id = 2; // 实例编号。
+}
+
+// 只在受信节点之间传递，方法和截止时间由 gRPC 提供。
+message Call {
+  int64 target_id = 1; // 目标实例编号。
+  Reference caller = 2; // 直接调用者。
+  Reference origin = 3; // 入口身份。
+  int64 request_id = 4; // 整棵调用树共享的请求编号。
+  int64 call_id = 5; // 本次调用编号。
+  repeated Reference stack = 6; // 尚未返回的调用帧。
+  uint64 session_epoch = 7; // 会话代次。
+  uint64 execution_epoch = 8; // 玩家执行代次。
+  uint64 shard_epoch = 9; // 分片代次。
+  string node = 10; // 目标进程身份。
+  uint64 generation = 11; // 目标进程代次。
+}

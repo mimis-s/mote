@@ -25,9 +25,11 @@
 | 激活 | `factory(id)` 创建新实例并调用 `Init` | 每次实际激活或重建一次 |
 | 运行 | 执行组串行分发消息 | 每条消息直接使用现有实例 |
 
-服务的 `Register` 方法负责登记声明，泛型函数 `actor.Register` 负责生成某一类 Actor 的装配函数。服务名 `player` 用于部署和关闭分组，逻辑类型名 `Player` 用于寻址，两者可以不同。
+服务的 `Register` 方法负责登记声明，泛型函数 `actor.Register` 负责生成某一类 Actor 的装配函数。服务名 `player` 用于部署和关闭分组，Protobuf 服务全名 `mote.cluster.v1.PlayerActor` 用于寻址。调用节点需要知道目标类型的服务归属和执行组规则，只有承载该服务的节点才安装对应工厂。
 
-ActorRuntime 按 `Kind` 查工厂，按 `(Kind, ID)` 查实例。同一实例的并发激活应合并为一次，初始化成功后才允许收消息。激活失败要释放激活占位并向等待者报告错误。下面的独立示例只验证工厂，`Resolver.Fill` 是示例接口，当前 DI 的 `Inject` 调用目标的 `Constructor`。
+ActorRuntime 按 `Kind` 查工厂，按 `(Kind, ID)` 查实例。同一实例的并发激活应合并为一次，初始化成功后才允许收消息。激活失败要释放激活占位并向等待者报告错误。
+
+下文的 `id string`、`Receive(msg any)` 和 `Resolver.Fill` 仅用于独立验证工厂。正式设计采用 [int64 实例 ID](architecture.md#actorref-与-actorcontext) 和[强类型方法](../protocol.md#actor-调用接口生成)。当前 DI 的 `Inject` 调用目标的 `Constructor`。
 
 ## 工厂的两层函数
 

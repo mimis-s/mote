@@ -16,11 +16,41 @@ proto/
 │   ├── match.proto      # 参赛、阶段切换、终局、历史列表
 │   └── replay.proto     # 清单、关键帧、逐步增量、分块
 └── mote/cluster/v1/
-    ├── actor.proto      # 节点路由、投递请求、响应和流式推送
+    ├── actor.proto      # Actor 调用元数据
+    ├── bag.proto        # BagActor 服务与请求、响应
+    ├── guild.proto      # GuildActor 服务与请求、响应
+    ├── push.proto       # 面向网关的流式推送
     └── events.proto     # 可靠事件 ID、业务键与载荷
 ```
 
-根目录规划 `buf.yaml` 和 `buf.gen.yaml`。用 Buf 统一检查协议、生成 Go 与 TypeScript 代码。Go 输出到 `internal/gen/`，网页仅将 public 包生成到 `web/src/gen/`。CI 检查生成差异与向后兼容。删除字段时保留编号和名称，见 [Protobuf 字段兼容规则](https://protobuf.dev/programming-guides/proto3/)。
+已实现 [actor.proto](../proto/mote/cluster/v1/actor.proto) 和 [push.proto](../proto/mote/cluster/v1/push.proto)。框架自用的 Go 协议生成到 `framework/transport/rpc/wire/`，见[生成命令](../framework/transport/rpc/README.md#观测与验证)。
+
+后续计划用 Buf 统一检查协议和生成代码。游戏业务的 Go 代码输出到 `internal/gen/`，网页仅将 public 包生成到 `web/src/gen/`。CI 检查生成差异与向后兼容。删除字段时保留编号和名称，见 [Protobuf 字段兼容规则](https://protobuf.dev/programming-guides/proto3/)。
+
+### Actor 调用接口生成
+
+以下为服务端设计，生成器尚未实现。每种 Actor 用一个 Protobuf `service` 声明同步方法。以 `BagActor.ConsumeItem` 为例，服务全名 `mote.cluster.v1.BagActor` 就是 Kind，gRPC 方法路径为 `/mote.cluster.v1.BagActor/ConsumeItem`。实例由 `int64` 角色 ID 指定。无需分配 `KindID`、`MethodID` 或维护方法映射表。
+
+| 生成器 | 职责 |
+| --- | --- |
+| `protoc-gen-go` | 生成请求、响应和内部元数据的 Go 消息类型 |
+| `protoc-gen-go-grpc` | 生成标准 gRPC Client、Server 接口和服务注册函数 |
+| `protoc-gen-mote` | 仅处理显式选中的 Actor 服务文件，生成 `BagRef` 等强类型引用和 gRPC Server 适配器。公共协议、推送和 MQ 事件不参与 |
+
+业务调用 `bag.ConsumeItem(ctx, req)`。生成的方法通过 `ActorContext` 访问运行时，按[执行组和目标归属](server/deployment.md#actor-同步调用)选择本地方法或标准 gRPC Client。本地直接使用强类型参数，远端 RPC 直接传同一请求和响应类型，无需通用 `Invoke`、二次封包或反射查找方法。
+
+跨 Pod 时，框架将目标实例 ID、调用者、入口身份、RequestID、CallID、当前活跃调用栈及适用的会话、执行、分片和节点代次编码到一份 Protobuf 元数据 `mote-call-bin` 中。目标类型和方法由 RPC 路径确定，截止时间由 gRPC 传递。只传白名单字段，不透传浏览器提供的内部标头、任意上下文值或本地执行权。接收端认证来源并校验权限、调用栈和代次后，由目标执行组分配执行权。
+
+由 `internal/bootstrap` 装配生成代码与运行时，`framework/` 不依赖 `internal/gen/`。重命名包、服务或方法会影响寻址或 RPC 路径，滚动升级期间须保留旧入口及其身份映射。消息字段仍遵守 Protobuf 编号兼容规则。
+
+### 批量查询与网关推送
+
+- **批量查询**　由负责查询的公共服务显式定义批量方法，例如一次读取多名成员的公开资料。一次调用共享调用者、权限和截止时间。请求条目带原始序号和业务 ID，响应逐项回传序号及结果或错误。跨节点拆批后按原始序号还原，允许重复 ID。查询服务读取获授权的公开数据，禁止反向同步调用 Player。
+- **视野推送**　`push.proto` 单独定义双向 gRPC 流。每批携带流内批次序号，条目携带会话 ID、连接代次、地图实例及代次、Tick 和快照或增量。增量注明基准版本，快照分块携带快照版本、块号和总块数。网关校验绑定并按会话顺序分发，缺少基准时请求补快照。流内可累计确认已处理批次，确认只表示网关处理进度，不代表浏览器已收到，也不能作为 MQ 确认。
+
+**推送边界**　发送端按[自适应策略](server/deployment.md#自适应批量推送)组织 `PushBatch`。入队时间、刷新标记和发送预算只在本地使用。累计确认使用本流已连续处理的最高批次序号，重复确认不重复计数。重连后重新编号，旧流的迟到确认不得释放新流额度。
+
+**调用失败**　若服务端在进入业务方法前拒绝请求，可通过 gRPC 状态详情返回明确的未执行标记和原因。客户端仅信任已认证目标返回的框架标记。单凭 `Unavailable` 或 `DeadlineExceeded` 无法判定请求未执行，处理规则见[投递结果](server/deployment.md#出站拦截器与投递结果)。
 
 ## 2. HTTPS 接口和实时消息
 
@@ -55,7 +85,7 @@ message MoveInput {
 
 - `seq` 在每条新连接从 1 递增。服务端从会话注入身份和连接代次，拒绝不合法的消息类型、阶段或方向值。`dx` 和 `dy` 各取 −1、0、1，斜向由服务端归一化。坐标按地图像素表示，原点在左上角。
 - `ServerEnvelope` 携带版本、地图步号 `tick`、已处理输入序号 `ack` 和消息体。`WorldSnapshot` 包含地图资源版本、自己和可见实体。`WorldDelta` 包括新增、更新、移除列表。更新使用可判断字段是否存在的字段定义，允许显式归零。
-- `JoinMatch` 请求参赛。`MatchStarted` 切换场景，随后以新地图快照初始化。`MatchFinished` 返回结果和比赛 ID。`SessionReplaced` 终止重连，`ErrorResponse` 提供错误码和可重试标志。所有业务 ID 用字符串表示。
+- `JoinMatch` 请求参赛。`MatchStarted` 切换场景，随后以新地图快照初始化。`MatchFinished` 返回结果和比赛 ID。`SessionReplaced` 终止重连，`ErrorResponse` 提供错误码和可重试标志。浏览器协议用十进制字符串表示业务 ID，网关校验并转换为服务端统一使用的 `int64`。
 - 两端用 `tests/fixtures/proto/` 的二进制样例双向解码，覆盖未知字段、空载荷、错误版本、零值和旧版回放。版本不支持时提示刷新或资源不兼容。
 
 ## 3. 回放读取

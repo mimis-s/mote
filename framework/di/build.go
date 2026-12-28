@@ -71,7 +71,7 @@ func (c *Container) plan(parent map[reflect.Type]binding) (buildPlan, error) {
 			return buildPlan{}, err
 		}
 		b.lifetime = p.lifetime
-		if isParent(t) {
+		if isParent(t) || isOptional(t) {
 			return buildPlan{}, fmt.Errorf("%v is only valid as a constructor parameter", t)
 		}
 		if _, exists := providers[t]; exists {
@@ -129,6 +129,14 @@ func buildOrder(roots []reflect.Type, providers, parent map[reflect.Type]binding
 		for i, input := range p.inputs {
 			if input == p.parentArg {
 				continue
+			}
+			if isOptional(input) && !p.alias {
+				input = input.Field(0).Type
+				_, local := providers[input]
+				_, inherited := parent[input]
+				if !local && !inherited {
+					continue
+				}
 			}
 			dep, local := providers[input]
 			if !local {

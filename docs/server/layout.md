@@ -11,6 +11,7 @@ mote/
 ├── .env.example
 ├── cmd/
 │   ├── mote/main.go                 # 读取模式、进程角色、信号与停服
+│   ├── protoc-gen-mote/             # 生成强类型 Actor 引用与 gRPC Server 适配器
 │   └── bot/main.go                  # 跨网关、地图与比赛压测
 ├── framework/                       # 通用框架，不导入本项目 internal 包
 │   ├── app/                         # 已实现，启动参数、服务选择、应用启停与组件钩子
@@ -21,17 +22,22 @@ mote/
 │   ├── uid/                         # 已实现，Snowflake 本地发号、解析与机器租约校验
 │   ├── registry/                    # 已实现，节点身份、编号租约、服务发布与发现
 │   ├── actor/                       # 运行时，不引用游戏业务包
-│   │   ├── actor.go                 # Actor、Ref、Context、生命周期
-│   │   ├── system.go                # 注册、激活、监督、卸载
+│   │   ├── actor.go                 # Actor 生命周期
+│   │   ├── ref.go                   # ActorRef，服务全名与 int64 实例 ID
+│   │   ├── context.go               # ActorContext、请求信息、调用栈与执行权限
+│   │   ├── group.go                 # 执行组串行调度与重入检查
+│   │   ├── factory.go               # 工厂注册与依赖装配
+│   │   ├── runtime.go               # 实例激活、调用选路、监督与卸载
 │   │   ├── mailbox.go               # 有界队列、串行处理、背压
 │   │   ├── timer.go                 # 定时投递和取消
 │   │   └── transport.go             # 定向投递、请求响应和事件接口
 │   ├── transport/
-│   │   ├── local/                   # 本地邮箱调用与进程内事件总线
-│   │   ├── rpc/                     # gRPC 客户端、接收端、流式批推
+│   │   ├── local/                   # 本地执行组调用与进程内事件总线
+│   │   ├── rpc/                     # 已实现，gRPC 拦截器、熔断、并发保护与自适应批推
+│   │   │   └── wire/                # 框架内部调用元数据与网关流的生成代码
 │   │   └── mq/                      # 发布、确认、重试和失败队列
 │   ├── cluster/
-│   │   ├── directory.go             # 路由缓存与节点地址
+│   │   ├── router.go                # 按归属选址，直接读取 Registry.Snapshot
 │   │   ├── lease.go                 # 分片分配、续租、代次检查
 │   │   └── drain.go                 # 就绪状态、排空和接管
 │   └── storage/                     # 通用连接管理，不含游戏集合定义
@@ -71,7 +77,7 @@ mote/
 │   │   ├── matches.go               # 赛果与待发事件
 │   │   ├── replays.go               # 回放清单和分块
 │   │   └── leases.go                # 集群租约与受保护写入
-│   └── gen/                         # Go Protobuf 与 gRPC 生成代码
+│   └── gen/                         # Protobuf、gRPC、强类型 Actor 引用与服务端适配器
 ├── game/maps/spawn.json             # 两端共享的公开地图资源
 ├── deploy/
 │   ├── standalone/compose.yaml      # 本地 MongoDB 和单点服务

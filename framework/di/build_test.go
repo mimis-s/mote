@@ -25,6 +25,42 @@ func resolve[T any](t *testing.T, scope *di.Container) T {
 	return v
 }
 
+type optionalReader struct {
+	reader *strings.Reader // 缺少登记时为 nil。
+}
+
+func (o *optionalReader) Constructor(r di.Optional[*strings.Reader]) { o.reader = r.Value }
+
+type optionalCycle struct{}
+
+func (*optionalCycle) Constructor(di.Optional[*optionalCycle]) {}
+
+func TestOptionalDependency(t *testing.T) {
+	node := di.NewNode()
+	register(t, node, di.Single[*optionalReader]())
+	player := node.Service("player")
+	local := strings.NewReader("local")
+	register(t, player, di.Scoped[*optionalReader](), di.Supply(local))
+	if err := node.Build(); err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	if resolve[*optionalReader](t, node).reader != nil || resolve[*optionalReader](t, player).reader != local {
+		t.Fatal("可选依赖没有按作用域解析")
+	}
+	for _, providers := range [][]di.Provider{
+		{di.Single[*optionalCycle]()},
+		{di.Single[*optionalReader](), di.Transient[*strings.Reader]()},
+		{di.Supply(di.Optional[*strings.Reader]{})},
+	} {
+		bad := di.NewNode()
+		register(t, bad, providers...)
+		if err := bad.Build(); err == nil {
+			t.Fatal("可选依赖绕过了构建校验")
+		}
+	}
+}
+
 type limitedReaderConstructor struct{}
 
 func (limitedReaderConstructor) Constructor(base di.Parent[io.Reader]) (io.Reader, error) {

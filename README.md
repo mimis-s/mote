@@ -1,6 +1,6 @@
 # Mote
 
-Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号和服务发现。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。Actor、MongoDB、网关、RPC、MQ 和 Phaser 客户端仍在设计中。
+Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号、服务发现和 gRPC 传输。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。Actor、MongoDB、网关、MQ 和 Phaser 客户端仍在设计中。
 
 ## 服务端分层架构
 
@@ -48,6 +48,7 @@ sequenceDiagram
 | 如何快进、暂停游戏时间，测试跨天刷新 | [GameClock 单点调时](framework/clock/README.md) · [Redis 集群同步](framework/clock/README.md#集群同步) |
 | 如何生成业务 ID、划分机器编号范围 | [UID 单点接入与集群授权](framework/uid/README.md) |
 | 如何发布节点、查询服务和管理 MachineID 租约 | [Registry 接入与架构图](framework/registry/README.md) · [三种后端压测](framework/registry/README.md#三种后端压测) |
+| 如何接入 gRPC、判断调用结果和批量推送 | [RPC 接入与熔断](framework/transport/rpc/README.md) · [网关推送](framework/transport/rpc/README.md#网关推送) |
 | 为什么这样设计 | [服务端设计问答](docs/server/summary.md) |
 
 使用 Go 1.22 或更高版本，在仓库根目录运行 `go test ./...`。并发检查用 `go test -race ./...`。
@@ -56,6 +57,6 @@ sequenceDiagram
 
 首版目标是两名玩家从浏览器登录、选区、建角，在同一地图相遇，完成比赛并观看回放。单点模式走本地调用，Kubernetes 集群通过 RPC 和 MQ 通信。
 
-- **服务端** · [Actor 架构](docs/server/architecture.md) · [文件规划与验收](docs/server/layout.md) · [节点启停](docs/server/startup.md) · [泛型 Actor 工厂](docs/server/actor-factory.md)
+- **服务端** · [Actor 架构](docs/server/architecture.md) · [Actor 调用](docs/server/deployment.md#actor-同步调用) · [文件规划与验收](docs/server/layout.md) · [节点启停](docs/server/startup.md) · [泛型 Actor 工厂](docs/server/actor-factory.md)
 - **部署与业务** · [单点与集群](docs/server/deployment.md) · [比赛与回放](docs/server/replay.md) · [Protobuf 协议](docs/protocol.md)
 - **网页客户端** · [Phaser 架构](docs/client/architecture.md) · [文件规划](docs/client/layout.md)

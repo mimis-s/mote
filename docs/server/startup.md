@@ -25,7 +25,7 @@ mote start --mode cluster --services player,world
 | arena | MatchActor、比赛地图、ReplayActor |
 | worker | 战绩、通知等后台任务 |
 
-同一节点的不同工厂使用不同的逻辑类型名。实例各自持有业务状态和定时器，执行组共享邮箱。玩家业务邮箱由 Gateway 持有。卸载后重新激活要加载状态。服务下线时先停止激活、排空实例、撤除工厂引用，再释放作用域。
+节点按 Protobuf 服务全名登记工厂。集群模式下，每个 gRPC Server 为所承载的每种 Actor 注册一次[服务端适配器](../protocol.md#actor-调用接口生成)。单点模式不启动 gRPC 监听。实例各自持有业务状态和定时器，卸载后重新激活要加载状态。同一玩家的 Actor 共享执行组，唯一业务邮箱由 Gateway 持有。服务下线时先停止激活、排空实例、撤除工厂引用，再释放作用域。
 
 ## 什么时候对外就绪
 

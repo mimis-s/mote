@@ -34,6 +34,35 @@ func (c *playerConfig) Validate() error {
 	return nil
 }
 
+func TestSectionDefaults(t *testing.T) {
+	s := config.Section[playerConfig]("player")
+	defaults := func() playerConfig { return playerConfig{Timeout: time.Second, Zones: []int{5}} }
+	for _, arg := range []*config.Config{nil, loadConfig(t, writeConfig(t, "node: {}"), 0)} {
+		if _, err := s.Constructor(arg); err == nil {
+			t.Fatal("必填段不能被省略")
+		}
+		live, err := s.WithDefaults(arg, defaults)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if live.Get().Timeout != time.Second || len(live.Get().Zones) != 1 {
+			t.Fatal(live.Get())
+		}
+		if err := live.Close(); err != nil || live.Get() != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.WithDefaults(nil, nil); err == nil {
+		t.Fatal("缺少默认值工厂")
+	}
+	if _, err := s.WithDefaults(&config.Config{}, defaults); err == nil {
+		t.Fatal("意外接受未加载的文件")
+	}
+	if _, err := s.WithDefaults(nil, func() playerConfig { return playerConfig{} }); !errors.Is(err, errTimeout) {
+		t.Fatal("未校验默认值", err)
+	}
+}
+
 func TestConfigSnapshot(t *testing.T) {
 	path := writeConfig(t, "player: {timeout: 2s, zones: [1, 2]}\nworld: {timeout: invalid}")
 	cfg := loadConfig(t, path, 0)

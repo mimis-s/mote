@@ -97,6 +97,13 @@ type Parent[T any] struct {
 
 func (Parent[T]) diParent() {}
 
+// Optional 只允许在依赖未登记时注入零值。已登记的依赖仍需通过完整校验。
+type Optional[T any] struct {
+	Value T // 已登记的共享对象，未登记时为 T 的零值。
+}
+
+func (Optional[T]) diOptional() {}
+
 type lifetime uint8
 
 const (

@@ -120,7 +120,7 @@ func parseImplementation(t reflect.Type) (reflect.Type, binding, error) {
 }
 
 func (b *binding) parseInputs(fn reflect.Type, offset int, output reflect.Type) error {
-	if fn.NumIn()-offset == 1 && fn.In(offset).Kind() == reflect.Struct && !isParent(fn.In(offset)) {
+	if fn.NumIn()-offset == 1 && fn.In(offset).Kind() == reflect.Struct && !isParent(fn.In(offset)) && !isOptional(fn.In(offset)) {
 		// 保留单个依赖结构体的字段注入。多形参中的结构体按完整类型匹配。
 		b.group = fn.In(offset)
 		for i := 0; i < b.group.NumField(); i++ {
@@ -159,12 +159,18 @@ func (b binding) prepare(view *snapshot, target reflect.Type) (constructor, erro
 				return constructor{}, fmt.Errorf("%v: invalid parent dependency %v", target, t)
 			}
 			source = view.parent
+		} else if isOptional(t) {
+			key = t.Field(0).Type
 		}
 		dep := source.lookup(key)
 		if dep.transient != nil {
 			return constructor{}, fmt.Errorf("%v cannot inject transient %v, use di.Use", target, key)
 		}
 		if dep.value == nil {
+			if isOptional(t) {
+				args[i] = reflect.Zero(t)
+				continue
+			}
 			return constructor{}, fmt.Errorf("%v Constructor argument %d: no provider for %v", target, i+1, key)
 		}
 		arg := reflect.ValueOf(dep.value)
@@ -235,6 +241,11 @@ func (p *constructor) call(receiver reflect.Value) (value any, err error) {
 func isParent(t reflect.Type) bool {
 	return t.Kind() == reflect.Struct && t.NumField() == 1 && !t.Field(0).Anonymous &&
 		t.Implements(reflect.TypeFor[interface{ diParent() }]())
+}
+
+func isOptional(t reflect.Type) bool {
+	return t.Kind() == reflect.Struct && t.NumField() == 1 && !t.Field(0).Anonymous &&
+		t.Implements(reflect.TypeFor[interface{ diOptional() }]())
 }
 
 func isNil(v reflect.Value) bool {

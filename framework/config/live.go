@@ -17,6 +17,7 @@ import (
 type Live[T any] struct {
 	cfg       *Config           // 负责重载文件和分发通知的配置对象。
 	section   Section[T]        // 本次订阅的配置段名称。
+	defaults  func() T          // 可选段每次解码前创建全新的默认值。
 	value     atomic.Pointer[T] // 最新通过校验的只读配置，关闭订阅后为 nil。
 	listeners []*listener[T]    // 按注册顺序保存的变更监听器。
 }
@@ -36,13 +37,32 @@ func (s Section[T]) Constructor(cfg *Config) (*Live[T], error) {
 	if cfg == nil || cfg.path == "" {
 		return nil, errNotLoaded
 	}
+	return s.subscribe(cfg, nil)
+}
+
+// WithDefaults 允许省略文件、整个段或部分字段，显式配置仍严格解码和校验。
+// 每次解码都从新的默认值开始，删除字段会恢复默认值。
+func (s Section[T]) WithDefaults(cfg *Config, defaults func() T) (*Live[T], error) {
+	if defaults == nil {
+		return nil, errors.New("config: missing defaults")
+	}
+	if cfg == nil {
+		cfg = &Config{current: &snapshot{}}
+	}
+	return s.subscribe(cfg, defaults)
+}
+
+func (s Section[T]) subscribe(cfg *Config, defaults func() T) (*Live[T], error) {
 	cfg.reloadMu.Lock()
 	defer cfg.reloadMu.Unlock()
-	value, err := s.decode(cfg.path, cfg.current)
+	if cfg.current == nil {
+		return nil, errNotLoaded
+	}
+	value, err := s.decode(cfg.path, cfg.current, defaults)
 	if err != nil {
 		return nil, err
 	}
-	live := &Live[T]{cfg: cfg, section: s}
+	live := &Live[T]{cfg: cfg, section: s, defaults: defaults}
 	live.value.Store(value)
 	cfg.mu.Lock()
 	defer cfg.mu.Unlock()
@@ -85,7 +105,7 @@ func (l *Live[T]) prepare(doc *snapshot) (func(), error) {
 	if old == nil {
 		return nil, nil
 	}
-	next, err := l.section.decode(l.cfg.path, doc)
+	next, err := l.section.decode(l.cfg.path, doc, l.defaults)
 	if err != nil {
 		if l.Get() == nil {
 			return nil, nil
