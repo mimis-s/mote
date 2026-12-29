@@ -50,10 +50,12 @@ type consumed struct {
 	event.Reliable          // 通过 JetStream 交付。
 	Remaining         int64 // 处理后的余额。
 	PID               int   // 验证实际执行进程。
+	eventID           int64 // 接收端从上下文读取，不随业务载荷传输。
 }
 
 type bag struct {
-	left int64 // 两次调用复用同一份实例状态。
+	left         int64  // 两次调用复用同一份实例状态。
+	afterPublish func() // 测试在事件发布成功、RPC 回包前注入故障。
 }
 
 func (b *bag) ConsumeItem(c actor.Context, in *pb.ConsumeRequest) (*pb.ConsumeResponse, error) {
@@ -62,16 +64,24 @@ func (b *bag) ConsumeItem(c actor.Context, in *pb.ConsumeRequest) (*pb.ConsumeRe
 	}
 	b.left -= in.Count
 	err := mq.PublishGlobal(c, consumed{Remaining: b.left, PID: os.Getpid()})
+	if err == nil && b.afterPublish != nil {
+		b.afterPublish()
+	}
 	return &pb.ConsumeResponse{Remaining: b.left}, err
 }
 
 type audit struct {
-	out chan consumed // 将事件返回测试进程。
+	out       chan consumed // 将事件返回测试进程。
+	beforeAck func()        // 测试在消费者返回成功前注入故障。
 }
 
 func (a *audit) record(c actor.Context, e consumed) error {
-	if event.ID(c) <= 0 {
+	e.eventID = event.ID(c)
+	if e.eventID <= 0 {
 		return errors.New("缺少事件编号")
+	}
+	if a.beforeAck != nil {
+		a.beforeAck()
 	}
 	select {
 	case a.out <- e:
@@ -96,22 +106,32 @@ func (s *service) Declare() (app.Declaration, error) {
 	return actor.Declare(router.Balanced, s.def)
 }
 
-func node(t *testing.T, mode app.Mode, url, addr string, playerOnly bool) (*app.Application, *di.Container, <-chan consumed) {
+type nodeOptions struct {
+	playerOnly   bool   // 集群子进程只启用 Player。
+	afterPublish func() // Player 已执行，尚未返回 RPC。
+	beforeAck    func() // Audit 已收到事件，尚未确认。
+}
+
+func node(t *testing.T, mode app.Mode, url, addr string, opts nodeOptions) (*app.Application, *di.Container, <-chan consumed) {
 	t.Helper()
 	out := make(chan consumed, 4)
 	gate := &service{name: "gateway", def: actor.Definition{Role: actor.Gateway, Members: []actor.Member{
 		actor.Factory("Session", func(context.Context, int64, *struct{}) (*struct{}, error) { return &struct{}{}, nil }),
 	}}}
 	player := &service{name: "player", def: actor.Definition{Role: actor.Player, Members: []actor.Member{
-		pb.BagFactory(func(context.Context, int64, *struct{}) (*bag, error) { return &bag{left: 10}, nil }),
+		pb.BagFactory(func(context.Context, int64, *struct{}) (*bag, error) {
+			return &bag{left: 10, afterPublish: opts.afterPublish}, nil
+		}),
 	}}}
 	log := &service{name: "audit", def: actor.Definition{Role: actor.Public, Members: []actor.Member{
-		actor.Factory("Audit", func(context.Context, int64, *struct{}) (*audit, error) { return &audit{out: out}, nil }, actor.On((*audit).record)),
+		actor.Factory("Audit", func(context.Context, int64, *struct{}) (*audit, error) {
+			return &audit{out: out, beforeAck: opts.beforeAck}, nil
+		}, actor.On((*audit).record)),
 	}}}
 	b := app.NewBuilder().WithMode(mode).AddService(gate, player, log).Add(di.Single[*actor.Runtime]())
 	endpoint := "127.0.0.1:0"
 	// 仅回环测试使用明文连接和固定对端角色。
-	opts := actor.GRPCOptions{
+	grpcOpts := actor.GRPCOptions{
 		Role: func(context.Context) actor.Role { return actor.Gateway },
 		Authorize: func(_ context.Context, method string, call *wire.Call) error {
 			if method != pb.BagActor_ConsumeItem_FullMethodName || call.TargetId != 7 {
@@ -123,21 +143,23 @@ func node(t *testing.T, mode app.Mode, url, addr string, playerOnly bool) (*app.
 			return nil, errors.New("此节点不应监听 gRPC")
 		},
 	}
-	if playerOnly {
+	if opts.playerOnly {
 		b.WithServices("player")
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		must(t, err)
 		t.Cleanup(func() { _ = ln.Close() })
 		endpoint = ln.Addr().String()
-		opts.Listen = func(*config.Live[rpc.Config]) (net.Listener, error) { return ln, nil }
+		grpcOpts.Listen = func(*config.Live[rpc.Config]) (net.Listener, error) { return ln, nil }
 	} else if mode == app.Cluster {
 		b.WithServices("gateway", "audit")
 	}
-	registry.Register(b, registry.Config{Endpoint: endpoint, Redis: registry.RedisConfig{Addrs: []string{addr}}})
+	// 测试缩短节点租期和可靠事件确认窗口，故障恢复仍由真实的续租和重投机制触发。
+	registry.Register(b, registry.Config{Endpoint: endpoint, Redis: registry.RedisConfig{Addrs: []string{addr}},
+		LeaseTTL: 3 * time.Second, RenewInterval: 500 * time.Millisecond})
 	router.Register(b)
 	rpc.RegisterClientCache(b, rpc.Policy{}, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	actor.RegisterGRPC(b, opts)
-	mq.Register(b, mq.Config{URL: url, Replicas: 1, Workers: 1})
+	actor.RegisterGRPC(b, grpcOpts)
+	mq.Register(b, mq.Config{URL: url, Replicas: 1, Workers: 1, Timeout: time.Second})
 	management.Register(b, management.Config{Listen: "127.0.0.1:0"})
 	prommetrics.Register(b, prommetrics.Config{})
 	a, err := b.Build()
@@ -151,7 +173,7 @@ func TestPlayerProcess(t *testing.T) {
 	if addr == "" {
 		t.Skip("仅由集群用例启动")
 	}
-	a, _, _ := node(t, app.Cluster, os.Getenv("MOTE_TEST_CHILD_NATS"), addr, true)
+	a, _, _ := node(t, app.Cluster, os.Getenv("MOTE_TEST_CHILD_NATS"), addr, nodeOptions{playerOnly: true})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { _, _ = io.Copy(io.Discard, os.Stdin); cancel() }()
@@ -176,13 +198,13 @@ func startPlayer(t *testing.T, ctx context.Context, url, addr string) (int, func
 	}
 }
 
-func waitPlayer(t *testing.T, ctx context.Context, reg *registry.Registry, want int) {
+func waitPlayer(t *testing.T, ctx context.Context, reg *registry.Registry, want int) []registry.Node {
 	t.Helper()
 	for {
 		nodes, err := reg.Discover(ctx, "player")
 		must(t, err)
 		if len(nodes) == want {
-			return
+			return nodes
 		}
 		select {
 		case <-ctx.Done():
@@ -192,13 +214,40 @@ func waitPlayer(t *testing.T, ctx context.Context, reg *registry.Registry, want 
 	}
 }
 
+func consumeItem(ctx context.Context, rt *actor.Runtime) (int64, error) {
+	ref := actor.Ref{Kind: "Session", ID: 7}
+	var remaining int64
+	err := rt.Run(ctx, actor.Request{Self: ref, Origin: ref}, func(_ any, c actor.Context) error {
+		res, err := pb.NewBagRef(7).ConsumeItem(c, &pb.ConsumeRequest{Count: 2})
+		if err == nil {
+			remaining = res.Remaining
+		}
+		return err
+	})
+	return remaining, err
+}
+
+func expectConsumed(t *testing.T, ctx context.Context, out <-chan consumed, pid int, remaining int64) int64 {
+	t.Helper()
+	select {
+	case got := <-out:
+		if got.PID != pid || got.Remaining != remaining {
+			t.Fatalf("事件落点或余额错误 %+v，预期 PID=%d 余额=%d", got, pid, remaining)
+		}
+		return got.eventID
+	case <-ctx.Done():
+		t.Fatal("未收到背包事件", ctx.Err())
+		return 0
+	}
+}
+
 func TestDualMode(t *testing.T) {
 	for _, mode := range []app.Mode{app.Standalone, app.Cluster} {
 		t.Run(string(mode), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			url, addr := testkit.NATS(t), miniredis.RunT(t).Addr()
-			a, scope, out := node(t, mode, url, addr, false)
+			a, scope, out := node(t, mode, url, addr, nodeOptions{})
 			done := make(chan error, 1)
 			go func() { done <- a.RunWithSignals(ctx); close(done) }()
 			defer func() { cancel(); <-done }()
@@ -228,26 +277,13 @@ func TestDualMode(t *testing.T) {
 			}
 			waitPlayer(t, ctx, reg, 1)
 			rt := resolve[*actor.Runtime](t, scope)
-			ref := actor.Ref{Kind: "Session", ID: 7}
 			for _, want := range []int64{8, 6} {
-				must(t, rt.Run(ctx, actor.Request{Self: ref, Origin: ref}, func(_ any, c actor.Context) error {
-					res, err := pb.NewBagRef(7).ConsumeItem(c, &pb.ConsumeRequest{Count: 2})
-					if err != nil {
-						return err
-					}
-					if res.Remaining != want {
-						return errors.New("背包状态未保留")
-					}
-					return nil
-				}))
-				select {
-				case got := <-out:
-					if got.PID != pid || got.Remaining != want {
-						t.Fatalf("事件落点或余额错误 %+v", got)
-					}
-				case <-ctx.Done():
-					t.Fatal("未收到背包事件")
+				got, err := consumeItem(ctx, rt)
+				must(t, err)
+				if got != want {
+					t.Fatalf("背包余额 %d，预期 %d", got, want)
 				}
+				expectConsumed(t, ctx, out, pid, want)
 			}
 			if stop != nil {
 				stop()

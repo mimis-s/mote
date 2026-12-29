@@ -127,6 +127,23 @@ sequenceDiagram
 - [双模式调用](tests/integration/node_test.go)使用相同的背包协议和服务声明。单点验证本地调用，集群启动独立 Player 进程，验证服务发现、gRPC、连续请求的实例状态、可靠事件、信号停服和节点撤下。
 - [时钟广播](tests/integration/clock_test.go)验证多节点广播、命名空间隔离、漏收轮询恢复和版本校验。
 
+### 集群故障恢复
+
+[故障恢复用例](tests/integration/recovery_test.go)使用本机多进程、回环 gRPC、单机 JetStream 和 miniredis。子进程在指定处理阶段直接退出，跳过正常停服流程。
+
+| 故障场景 | 验收条件 |
+| --- | --- |
+| Player 已发布事件，RPC 回包前宕机 | Gateway 收到结果未知，禁止换节点重试。租约过期后旧节点被剔除，新进程上线后原 Session 能再次调用 |
+| 可靠全局事件的消费者在 ACK 前宕机 | JetStream 保留未确认消息，新消费者收到相同的 EventID 和载荷，处理成功后服务端确认进度推进 |
+| Redis 短暂断连 | 节点在租约有效期内恢复续租和目录同步，身份与发号机器编号保持不变 |
+| Redis 持续断连 | 租约失效后应用退出就绪状态并停止发号，Redis 恢复后重新启动应用取得新身份 |
+
+```shell
+go test ./tests/integration -run '^TestClusterRecovery' -count=1 -v
+```
+
+测试将节点租期缩至 3 秒、续租间隔缩至 500 毫秒、JetStream 确认窗口缩至 2 秒。这些参数仅用于复现故障。用例不覆盖真实 Kubernetes 集群、存储副本切换或业务数据恢复，可靠事件重投仍需业务按 EventID 做幂等处理。
+
 ## 游戏设计与规划
 
 首版目标是两名玩家从浏览器登录、选区、建角，在同一地图相遇，完成比赛并观看回放。单点同步调用直接在进程内执行，集群跨节点使用 RPC。两种模式的全局和定向事件都通过 NATS 投递。
