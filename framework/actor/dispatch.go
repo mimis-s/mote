@@ -125,9 +125,14 @@ func (r *Runtime) route(c Context, target Ref, req router.Request, local Handler
 			return r.local(c, target, local, int64(id))
 		}
 		if outbound == nil {
+			// 栈顶一定是直接调用者。入口通常也是栈底，只有外部指定的入口需要独立引用。
+			stack := e.appendStack(make([]*wire.Reference, 0, e.base+e.depth))
+			origin := stack[0]
+			if readRef(origin) != e.request.Origin {
+				origin = reference(e.request.Origin)
+			}
 			info := &wire.Call{TargetId: target.ID, RequestId: e.request.RequestID, CallId: int64(id),
-				Origin: reference(e.request.Origin), Caller: reference(e.current().self),
-				Stack: e.appendStack(make([]*wire.Reference, 0, e.base+e.depth))}
+				Origin: origin, Caller: stack[len(stack)-1], Stack: stack}
 			if parent := rpc.CallFrom(ctx); parent != nil {
 				info.SessionEpoch, info.ExecutionEpoch, info.ShardEpoch = parent.SessionEpoch, parent.ExecutionEpoch, parent.ShardEpoch
 			}

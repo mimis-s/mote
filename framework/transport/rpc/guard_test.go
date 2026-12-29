@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -200,6 +201,81 @@ func TestRejectUntrustedMetadata(t *testing.T) {
 	}
 }
 
+func TestUnaryParentBudget(t *testing.T) {
+	c := Client{target: Target{InstanceID: "player"}, policy: Policy{Timeout: time.Minute}}
+	parent, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	deadline, _ := parent.Deadline()
+	err := c.unary(parent, method, nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+		if d, ok := ctx.Deadline(); !ok || !d.Equal(deadline) || ctx.Done() != parent.Done() {
+			t.Fatal("更短的上游预算和取消信号应原样传递")
+		}
+		cancel()
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) || c.Stats(method).Active != 0 || c.inFlight.Load() != 0 {
+		t.Fatal("取消调用后未归还名额", err)
+	}
+}
+
+func TestCallHeaderIsolation(t *testing.T) {
+	c := Client{target: Target{InstanceID: "player", Generation: 2}}
+	ctx := WithCall(context.Background(), &wire.Call{TargetId: 11, Caller: &wire.Reference{Kind: "gateway", Id: 3}})
+	for _, parent := range []context.Context{ctx, metadata.AppendToOutgoingContext(ctx, "external", "secret", callHeader, "stale")} {
+		out, err := c.outgoing(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		md, _ := metadata.FromOutgoingContext(out)
+		if len(md) != 1 || len(md[callHeader]) != 1 {
+			t.Fatal("出站元数据必须只含本次调用的标头")
+		}
+		in, err := c.target.incoming(metadata.NewIncomingContext(ctx, md), method,
+			func(context.Context, string, *wire.Call) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 8 {
+			if _, err := c.outgoing(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := CallFrom(in); got.TargetId != 11 || got.Caller.GetKind() != "gateway" || got.Node != "player" {
+			t.Fatal("复用缓冲破坏已解码的上下文", got)
+		}
+	}
+}
+
+func TestSmallPushOwnership(t *testing.T) {
+	q := queue{gaps: map[bindingKey]bool{}}
+	_ = q.cfg.defaults()
+	now := time.Now()
+	for i := range 128 {
+		u := update(int64(i))
+		u.Payload = bytes.Repeat([]byte{byte(i)}, 256)
+		if err := q.appendUpdate(u, now, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		clear(u.Payload)
+	}
+	for seq := range 2 {
+		reads := 0
+		b, gap := q.take(func() time.Time { reads++; return now })
+		if gap != nil || len(b.GetUpdates()) != 64 || reads != 1 {
+			t.Fatal("无截止时间的满批应一次取走", gap, reads)
+		}
+		for i, u := range b.Updates {
+			want := byte(seq*64 + i)
+			if !bytes.Equal(u.Payload, bytes.Repeat([]byte{want}, 256)) {
+				t.Fatal("相邻推送覆盖了载荷", seq, i)
+			}
+			if cap(u.Payload) != len(u.Payload) {
+				t.Fatal("载荷切片暴露了相邻条目的可写空间")
+			}
+		}
+	}
+}
+
 func TestQueueAdmissionAndOwnership(t *testing.T) {
 	now := time.Now()
 	q := queue{gaps: map[bindingKey]bool{}}
@@ -242,6 +318,9 @@ func TestQueueAdmissionAndOwnership(t *testing.T) {
 func TestDeadlineDuringBatchAssembly(t *testing.T) {
 	q := queue{gaps: map[bindingKey]bool{}}
 	_ = q.cfg.defaults()
+	// 即使已经满批，选入有截止时间的消息后也必须继续检查时间。
+	q.batch = defaults.Batch
+	q.batch.MaxCount = 2
 	start := time.Now()
 	deadline := start.Add(500 * time.Microsecond)
 	if err := q.appendUpdate(update(1), start, deadline); err != nil {

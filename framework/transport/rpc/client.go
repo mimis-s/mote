@@ -21,6 +21,9 @@ const (
 	connWindow   = 2 << 20
 )
 
+// 多条连接共用接收缓冲，响应解码后由 gRPC 归还。业务对象和发送中的内容不进池。
+var responseBuffers = grpc.NewSharedBufferPool()
+
 // Target 从注册中心快照取得，连接只属于这一代节点。
 type Target struct {
 	InstanceID string // 进程身份。
@@ -66,7 +69,7 @@ func Dial(ctx context.Context, target Target, policy Policy, opts ...grpc.DialOp
 		return nil, errors.New("rpc: invalid target or policy")
 	}
 	c := &Client{target: target, policy: policy}
-	windows := []grpc.DialOption{grpc.WithInitialWindowSize(streamWindow), grpc.WithInitialConnWindowSize(connWindow)}
+	windows := []grpc.DialOption{grpc.WithInitialWindowSize(streamWindow), grpc.WithInitialConnWindowSize(connWindow), grpc.WithRecvBufferPool(responseBuffers)}
 	opts = append(append(windows, opts...), grpc.WithDisableRetry(), grpc.WithChainUnaryInterceptor(c.unary), grpc.WithChainStreamInterceptor(c.stream))
 	n := policy.Connections
 	if n == 0 {
@@ -247,8 +250,13 @@ func (c *Client) unary(parent context.Context, method string, req, reply any, cc
 			break
 		}
 	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	defer cancel()
+	// 上游已有更短的预算时直接沿用，避免在多跳调用中反复构造取消上下文。
+	ctx := parent
+	if deadline, ok := parent.Deadline(); !ok || time.Until(deadline) > timeout {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, timeout)
+		defer cancel()
+	}
 	stage, o := NotExecuted, ignored
 	var err error
 	func() {

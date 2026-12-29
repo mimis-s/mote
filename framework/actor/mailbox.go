@@ -86,10 +86,11 @@ func (g *ExecutionGroup) submit(m message, control, immediate bool) (bool, error
 		}
 		g.load.Store(int64(n))
 	}
-	if immediate {
+	// 空闲组借用当前同步调用协程执行首条消息，无需创建投递对象和等待通道。
+	if start {
 		g.mu.Unlock()
 		err, fault, skipped := g.execute(m)
-		// 嵌套调用期间可能已有玩家请求入队，将同一个名额交给消费者。
+		// 后续请求已排队时把同一个名额交给消费者，首条请求不必等待整个队列。
 		if next := g.finish(fault, skipped); next != nil {
 			go g.processLoop(next)
 		}
@@ -97,14 +98,9 @@ func (g *ExecutionGroup) submit(m message, control, immediate bool) (bool, error
 	}
 	d := deliveries.Get().(*delivery)
 	d.message = m
-	if !start {
-		g.box.push(d)
-		g.stats.PeakPending = max(g.stats.PeakPending, g.box.size)
-	}
+	g.box.push(d)
+	g.stats.PeakPending = max(g.stats.PeakPending, g.box.size)
 	g.mu.Unlock()
-	if start {
-		go g.processLoop(d)
-	}
 	return true, d.wait(m.ctx)
 }
 

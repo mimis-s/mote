@@ -314,8 +314,12 @@ func (p *Push) confirm(ack *wire.PushAck) error {
 			p.arm()
 		}
 	}
+	// 空闲流收到确认后无需再唤醒发送协程。新消息和排空请求各自负责唤醒。
+	wake := q.queued > 0 || q.closing
 	q.mu.Unlock()
-	q.signal()
+	if wake {
+		q.signal()
+	}
 	for _, b := range notify {
 		p.gap(b)
 	}
@@ -353,6 +357,7 @@ func (p *Push) finish(err error) {
 	q.gaps = nil
 	q.pending = nil
 	q.entries = nil
+	q.unused = nil
 	q.queued = 0
 	q.stats.Pending, q.stats.Items, q.stats.Bytes = 0, 0, 0
 	q.stats.Gaps += uint64(len(missing))

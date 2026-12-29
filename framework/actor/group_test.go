@@ -236,6 +236,40 @@ func TestPublicGroupsNeverWait(t *testing.T) {
 	result(t, y, actor.ErrBusy)
 }
 
+func TestIdleGatewayHandoff(t *testing.T) {
+	l := limiter(t, 1, 1)
+	g := group(t, l, actor.GroupConfig{Key: gateway, Role: actor.Gateway})
+	ctx, req := context.Background(), request(gateway)
+	release, first := hold(t, func(fn func(actor.Context) error) error { return g.Run(ctx, req, fn) })
+	entered, finish := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(finish) })
+	defer unblock()
+	second := async(func() error {
+		return g.Run(ctx, req, func(actor.Context) error {
+			close(entered)
+			<-finish
+			return nil
+		})
+	})
+	waitPending(t, g, 1)
+	release()
+	// 首条同步调用可以独立返回，后续消费者继续使用唯一的名额。
+	result(t, first, nil)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("排队请求未接手执行权")
+	}
+	if s := l.Stats(); s.Active != 1 || s.Pending != 0 {
+		t.Fatal(s)
+	}
+	unblock()
+	result(t, second, nil)
+	if s := l.Stats(); s.Active != 0 || s.Pending != 0 {
+		t.Fatal(s)
+	}
+}
+
 func TestInlineHandoff(t *testing.T) {
 	ctx := context.Background()
 	l := limiter(t, 2, 10)

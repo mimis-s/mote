@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package load.v1;
+option go_package = "github.com/mimis-s/mote/tests/integration/testdata/payloadpb";
+
+// 只用于测试，Snapshot 的内容由请求选择的业务档位决定。
+service ProfileActor {
+  rpc Inspect(InspectRequest) returns (Snapshot);
+}
+
+message InspectRequest {
+  fixed64 player_id = 1;
+  uint32 view = 2;
+  string client = 3;
+  repeated Action actions = 4;
+  map<string, int64> cursors = 5;
+  string device = 6;
+}
+
+message Action {
+  fixed64 target = 1;
+  uint32 skill = 2;
+  repeated sint32 positions = 3;
+}
+
+message Item {
+  fixed64 id = 1;
+  uint32 template_id = 2;
+  uint32 count = 3;
+  string name = 4;
+  repeated uint32 gems = 5;
+}
+
+message Hero {
+  fixed64 id = 1;
+  string name = 2;
+  map<string, int64> attributes = 3;
+  repeated Item equipment = 4;
+}
+
+message Unit {
+  fixed64 id = 1;
+  sint32 x = 2;
+  sint32 y = 3;
+  uint32 hp = 4;
+  repeated uint32 buffs = 5;
+  string name = 6;
+}
+
+message Snapshot {
+  fixed64 player_id = 1;
+  string nickname = 2;
+  map<string, int64> attributes = 3;
+  repeated Item bag = 4;
+  repeated Hero heroes = 5;
+  repeated Unit units = 6;
+  string notice = 7;
+  fixed64 server_time = 8;
+}

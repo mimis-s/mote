@@ -99,6 +99,7 @@ type queue struct {
 	gapLimit int                 // 缩容时允许旧缺口和在途数据自然消化。
 	stats    PushStats           // 受同一把锁保护的统计。
 	entries  []entry             // 待发环形队列，按需扩容，出队即清除引用。
+	unused   []byte              // 连续小包共享内存块中尚未写入的尾部，队列锁保护。
 	head     int                 // 最早待发条目的下标。
 	queued   int                 // 未提交到流的条目数。
 	pending  []flight            // 按序号排序的在途批次。
@@ -152,7 +153,7 @@ type ownedUpdate struct {
 	binding wire.Binding // 固定本次入队时的会话与地图代次。
 }
 
-func copyUpdate(u *wire.Update) *wire.Update {
+func (q *queue) copyUpdate(u *wire.Update) *wire.Update {
 	b := u.Binding
 	// 滚动升级期间仍保留新版本写入的未知字段。
 	if len(u.ProtoReflect().GetUnknown()) != 0 || len(b.ProtoReflect().GetUnknown()) != 0 {
@@ -160,10 +161,29 @@ func copyUpdate(u *wire.Update) *wire.Update {
 	}
 	v := &ownedUpdate{
 		binding: wire.Binding{SessionId: b.SessionId, SessionEpoch: b.SessionEpoch, InstanceId: b.InstanceId, MapEpoch: b.MapEpoch},
-		update:  wire.Update{Tick: u.Tick, BaseTick: u.BaseTick, Payload: bytes.Clone(u.Payload), Parts: u.Parts, Part: u.Part},
+		update:  wire.Update{Tick: u.Tick, BaseTick: u.BaseTick, Payload: q.copyPayload(u.Payload), Parts: u.Parts, Part: u.Part},
 	}
 	v.update.Binding = &v.binding
 	return &v.update
+}
+
+// 突发小包顺序写入同一块内存。切片容量止于本条末尾，发送和确认后也不会覆盖旧数据。
+// 稀疏推送不预分配整块，大包独立分配，避免少量未确认消息长期占用大块内存。
+func (q *queue) copyPayload(src []byte) []byte {
+	n := len(src)
+	if n == 0 || n > 256 {
+		return bytes.Clone(src)
+	}
+	if len(q.unused) < n {
+		if q.queued == 0 {
+			return bytes.Clone(src)
+		}
+		q.unused = make([]byte, 2048)
+	}
+	dst := q.unused[:n:n]
+	q.unused = q.unused[n:]
+	copy(dst, src)
+	return dst
 }
 
 // gap 丢弃仍在队列中的失效增量，后续由完整快照恢复。
@@ -236,7 +256,7 @@ func (q *queue) appendUpdate(u *wire.Update, now, deadline time.Time) error {
 		if charge > q.cfg.QueueBytes-q.stats.Bytes {
 			return ErrBusy
 		}
-		items = append(items, entry{copyUpdate(part), size, now, deadline, q.tail + uint64(i) + 1})
+		items = append(items, entry{q.copyUpdate(part), size, now, deadline, q.tail + uint64(i) + 1})
 	}
 	delete(q.gaps, key)
 	q.tail += uint64(parts)
@@ -263,14 +283,16 @@ func (q *queue) take(clock func() time.Time) (*wire.PushBatch, *wire.Binding) {
 	}
 	cutoff := first.queued.Add(limits.MaxDelay)
 	backlogged := !now.Before(cutoff)
+	// 已到条数阈值或组批时间已用尽时直接提交现有数据。业务截止时间仍逐条检查。
+	ready := backlogged || q.queued >= limits.MaxCount
 	var earliest time.Time
 	batch := &wire.PushBatch{Sequence: q.stats.Batches + 1, Updates: make([]*wire.Update, 0, min(q.queued, limits.MaxCount))}
 	header := protowire.SizeTag(1) + protowire.SizeVarint(batch.Sequence)
 	size := header
 	reason := "empty"
 	for i := 0; i < q.queued; i++ {
-		e := *q.at(i)
-		if !backlogged || !e.deadline.IsZero() || !earliest.IsZero() {
+		e := q.at(i)
+		if !ready || !e.deadline.IsZero() || !earliest.IsZero() {
 			now = clock()
 		}
 		if len(batch.Updates) != 0 && !backlogged && !now.Before(cutoff) {
@@ -280,8 +302,9 @@ func (q *queue) take(clock func() time.Time) (*wire.PushBatch, *wire.Binding) {
 		if !e.deadline.IsZero() && !now.Before(e.deadline) {
 			// 同一绑定中若有过期项，重新选择本批，避免发送已失效的前序状态。
 			q.stats.Expired++
-			q.gap(e.update.Binding)
-			return nil, e.update.Binding
+			binding := e.update.Binding
+			q.gap(binding)
+			return nil, binding
 		}
 		if size+e.size > limits.MaxBytes && len(batch.Updates) > 0 {
 			reason = "bytes"
@@ -321,9 +344,10 @@ func (q *queue) take(clock func() time.Time) (*wire.PushBatch, *wire.Binding) {
 			}
 		}
 	}
-	for i := 0; i < n; i++ {
-		*q.at(i) = entry{}
-	}
+	// 环形队列最多跨一次尾部，批量清除引用。
+	end := min(q.head+n, len(q.entries))
+	clear(q.entries[q.head:end])
+	clear(q.entries[:q.head+n-end])
 	q.queued -= n
 	q.head = (q.head + n) % len(q.entries)
 	q.pending = append(q.pending, flight{batch, now, BatchSample{Count: n, Bytes: size, Reason: reason, Wait: now.Sub(first.queued)}, size - header})

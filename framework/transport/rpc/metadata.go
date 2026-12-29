@@ -182,6 +182,12 @@ func (c *Client) outgoing(ctx context.Context) (context.Context, error) {
 	}
 	enc.buf = data
 	// 不把入口携带的任意出站标头转发给内部节点。
+	if c.policy.Tracer == nil {
+		if _, ok := metadata.FromOutgoingContext(ctx); !ok {
+			// 只有一个二进制标头时直接追加键值对，省去每次创建元数据映射。
+			return metadata.AppendToOutgoingContext(ctx, callHeader, string(data)), nil
+		}
+	}
 	md := metadata.MD{callHeader: {string(data)}}
 	if c.policy.Tracer != nil {
 		c.policy.Tracer.Propagator().Inject(ctx, tracing.Carrier(md))
@@ -194,8 +200,16 @@ type Authorize func(context.Context, string, *wire.Call) error
 
 func (self Target) incoming(ctx context.Context, method string, allow Authorize) (context.Context, error) {
 	v := metadata.ValueFromIncomingContext(ctx, callHeader)
+	if len(v) != 1 || len(v[0]) > maxCallBytes {
+		return nil, Reject(codes.InvalidArgument, "invalid call metadata")
+	}
+	// 解码后的字段由消息独占。只借用二进制标头的临时缓冲，不回收业务可见的调用信息。
+	enc := encoders.Get().(*callEncoder)
+	enc.buf = append(enc.buf[:0], v[0]...)
 	call := new(wire.Call)
-	if len(v) != 1 || len(v[0]) > maxCallBytes || (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(v[0]), call) != nil || len(call.Stack) > 16 {
+	err := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(enc.buf, call)
+	encoders.Put(enc)
+	if err != nil || len(call.Stack) > 16 {
 		return nil, Reject(codes.InvalidArgument, "invalid call metadata")
 	}
 	if self.InstanceID == "" || call.Node != self.InstanceID || call.Generation != self.Generation {
