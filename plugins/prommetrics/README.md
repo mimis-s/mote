@@ -9,11 +9,13 @@
 prommetrics.Register(builder, prommetrics.Config{})
 ```
 
-原 `framework/metrics` 的注册入口、Config 和 Server 已迁移到 `plugins/prommetrics`。YAML 仍使用 `metrics` 段，单独配置不会自动启用插件。
+原 `framework/metrics` 的注册入口、Config 和 Server 已迁移到 `plugins/prommetrics`。单独配置 YAML 不会自动启用插件。
+
+同时注册 [Management 插件](../management/README.md) 时，`/metrics` 和探针共用 `management.listen`，忽略 `metrics.listen` 和 `prommetrics.Config.Listen`。注册顺序不限，两个插件的 `Addr()` 返回同一地址。
 
 DI 把一个节点级指标对象绑定给 `actor.DispatchObserver` 和 `rpc.ResultObserver`。组件只依赖观察接口。采集服务单独依赖指标对象和可用的快照来源，避免循环依赖。HTTP 端点在 Application 的 `BeforePublish` 阶段开放，在 `Stop` 阶段关闭。
 
-默认监听 `127.0.0.1:9091`，使用 `GET /metrics` 抓取。启动后在本机执行 `curl http://127.0.0.1:9091/metrics`。应用已加载配置文件时，`metrics.listen` 优先于代码参数，修改后重启生效。
+单独使用 Prometheus 时默认监听 `127.0.0.1:9091`，使用 `GET /metrics` 抓取。启动后在本机执行 `curl http://127.0.0.1:9091/metrics`。应用已加载配置文件时，`metrics.listen` 优先于代码参数，修改后重启生效。
 
 ```yaml
 metrics:

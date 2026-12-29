@@ -50,7 +50,9 @@ mote/
 │   └── storage/                     # 通用连接管理，不含游戏集合定义
 │       └── redisx/                  # 已实现，Redis 单机、哨兵和集群客户端的 DI 注入与启动检查
 ├── plugins/                         # 按节点显式注册，共用 Application 与 DI 生命周期
+│   ├── management/                  # 已实现，节点管理端口、存活与就绪探针
 │   ├── oteltracing/                 # 已实现，OTel SDK、采样、OTLP gRPC 与 JSONL 导出
+│   ├── pprof/                       # 已实现，按需挂载 Go 性能诊断路由
 │   └── prommetrics/                 # 已实现，Prometheus 观察接口、快照与 HTTP 导出
 ├── internal/
 │   ├── bootstrap/

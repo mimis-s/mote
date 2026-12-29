@@ -60,6 +60,19 @@ func New(node *di.Container) *Application {
 	}
 }
 
+// Readiness 供节点管理入口查询当前是否接收流量，业务组件无需持有整个 Application。
+type Readiness interface {
+	IsReady() bool
+}
+
+// IsReady 仅在节点成功发布且尚未进入停服流程时返回 true。
+// 单独停止服务不会改变节点状态。失去租约后即使仍在等待清理，也必须立即摘流。
+func (a *Application) IsReady() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.phase == running && a.loss == nil
+}
+
 // Ready 在所有组件启动成功后关闭。启动失败时调用方应读取 Run 的错误。
 func (a *Application) Ready() <-chan struct{} { return a.ready }
 

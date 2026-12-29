@@ -49,13 +49,13 @@ func (b *Builder) Build() (*Application, error) {
 		return nil, fmt.Errorf("app: unknown mode %q", b.mode)
 	}
 	node := di.NewNode()
-	if err := node.Add(di.Supply(b.mode)); err != nil {
+	a := New(node)
+	if err := node.Add(di.Supply(b.mode), di.Supply[Readiness](a)); err != nil {
 		return nil, err
 	}
 	if err := node.Add(b.providers...); err != nil {
 		return nil, err
 	}
-	a := New(node)
 	if err := b.registerServices(a); err != nil {
 		return nil, err
 	}
