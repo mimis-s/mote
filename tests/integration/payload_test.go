@@ -1,12 +1,14 @@
 package integration
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math/bits"
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -204,9 +206,18 @@ func (h *latencyBins) p99(n int) int {
 	return 0
 }
 
-func (r loadRun) window(t *testing.T, ctx context.Context, p *payload, round int) {
+type loadPoint struct {
+	workers int     // 同时在途的请求上限。
+	tps     float64 // 实测成功吞吐。
+	p99     int     // 延迟直方图中 P99 所在区间的上界，单位为微秒。
+}
+
+func (r loadRun) window(t *testing.T, ctx context.Context, p *payload, round, workers int, duration time.Duration) loadPoint {
 	t.Helper()
-	const workers = 64
+	// 步长必须整除玩家数，保证不同协程不会同时请求同一个玩家。
+	if workers <= 0 || players%workers != 0 {
+		t.Fatal("并发数必须整除玩家数", workers)
+	}
 	h := p.call
 	var wg, ready sync.WaitGroup
 	wg.Add(workers)
@@ -240,7 +251,7 @@ func (r loadRun) window(t *testing.T, ctx context.Context, p *payload, round int
 	}
 	now := newMeter()
 	start := now()
-	timer := time.AfterFunc(3*time.Second, func() { stop.Store(true) })
+	timer := time.AfterFunc(duration, func() { stop.Store(true) })
 	close(run)
 	wg.Wait()
 	elapsed := (now() - start).Seconds()
@@ -279,17 +290,93 @@ func (r loadRun) window(t *testing.T, ctx context.Context, p *payload, round int
 	if !r.remote && (up != 0 || down != 0) {
 		t.Fatal("单点调用意外经过网络")
 	}
-	t.Logf("PAYLOAD %s round=%d count=%d seconds=%.9f tps=%.1f p99_us=%d bytes=%.1f allocs=%.2f gc_s=%.2f stw_ms_s=%.3f up_mbps=%.3f down_mbps=%.3f", p.name, round, count, elapsed, float64(count)/elapsed, total.p99(count), float64(bytes)/float64(count), float64(objects)/float64(count), float64(gc)/elapsed, float64(stw)/1e6/elapsed, 8*float64(up)/elapsed/1e6, 8*float64(down)/elapsed/1e6)
+	point := loadPoint{workers, float64(count) / elapsed, total.p99(count)}
+	t.Logf("PAYLOAD %s round=%d count=%d seconds=%.9f tps=%.1f p99_us=%d bytes=%.1f allocs=%.2f gc_s=%.2f stw_ms_s=%.3f up_mbps=%.3f down_mbps=%.3f workers=%d", p.name, round, count, elapsed, point.tps, point.p99, float64(bytes)/float64(count), float64(objects)/float64(count), float64(gc)/elapsed, float64(stw)/1e6/elapsed, 8*float64(up)/elapsed/1e6, 8*float64(down)/elapsed/1e6, workers)
+	return point
 }
 
 func TestPayloadLoad(t *testing.T) {
+	payloadModes(t, 4*time.Minute, func(t *testing.T, ctx context.Context, r loadRun) {
+		for round := 0; round < 3; round++ {
+			for i := range tiers {
+				p := &tiers[(i+round*3)%len(tiers)]
+				r.window(t, ctx, p, round+1, 64, 3*time.Second)
+			}
+		}
+	})
+}
+
+// 每档按短测吞吐从高到低复测。短测只选候选，不参与最终容量计算。
+func TestPayloadCapacity(t *testing.T) {
+	payloadModes(t, 25*time.Minute, func(t *testing.T, ctx context.Context, r loadRun) {
+		for i := range tiers {
+			p := &tiers[i]
+			var probes []loadPoint
+			for workers := 1; workers <= 256; workers *= 2 {
+				probes = append(probes, r.window(t, ctx, p, 0, workers, time.Second))
+			}
+			slices.SortFunc(probes, func(a, b loadPoint) int {
+				return cmp.Compare(b.tps, a.tps)
+			})
+			limits := [...]int{1, 2, 5, 10, 20, 50, 100}
+			var best [len(limits)]loadPoint
+			for _, probe := range probes {
+				// 较快候选超标时，继续检查较低吞吐的并发档。不能假定延迟随并发严格递增。
+				check := false
+				for j, ms := range limits {
+					if probe.p99 <= ms*1000 && probe.tps > best[j].tps {
+						check = true
+						break
+					}
+				}
+				if !check {
+					continue
+				}
+				point := r.window(t, ctx, p, 1, probe.workers, 5*time.Second)
+				for round := 2; round <= 3; round++ {
+					next := r.window(t, ctx, p, round, probe.workers, 5*time.Second)
+					point.tps = min(point.tps, next.tps)
+					point.p99 = max(point.p99, next.p99)
+				}
+				for j, ms := range limits {
+					if point.p99 <= ms*1000 && point.tps > best[j].tps {
+						best[j] = point
+					}
+				}
+			}
+			for j, ms := range limits {
+				b := best[j]
+				t.Logf("CAPACITY %s limit_ms=%d workers=%d min_tps=%.1f worst_p99_us=%d", p.name, ms, b.workers, b.tps, b.p99)
+			}
+		}
+	})
+}
+
+// 单独复查本机普通请求在 5 ms 目标下选出的并发，整分钟不中断，不参与筛选。
+func TestPayloadMinute(t *testing.T) {
+	payloadModes(t, 3*time.Minute, func(t *testing.T, ctx context.Context, r loadRun) {
+		workers := 16
+		if r.remote {
+			workers = 64
+		}
+		for i := range tiers {
+			if tiers[i].name == "normal" {
+				r.window(t, ctx, &tiers[i], 1, workers, time.Minute)
+				return
+			}
+		}
+		t.Fatal("缺少普通请求载荷")
+	})
+}
+
+func payloadModes(t *testing.T, timeout time.Duration, run func(*testing.T, context.Context, loadRun)) {
 	if os.Getenv("MOTE_LOAD") != "payload" {
 		t.Skip("设置 MOTE_LOAD=payload 启用分档压测")
 	}
 	calibrate(t)
 	for _, mode := range []app.Mode{app.Standalone, app.Cluster} {
 		t.Run(string(mode), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			t.Cleanup(cancel)
 			cpu := 16
 			if mode == app.Cluster {
@@ -307,12 +394,7 @@ func TestPayloadLoad(t *testing.T) {
 			for i := range tiers {
 				must(t, request(ctx, gate.rt, 1, tiers[i].call))
 			}
-			for round := 0; round < 3; round++ {
-				for i := range tiers {
-					p := &tiers[(i+round*3)%len(tiers)]
-					r.window(t, ctx, p, round+1)
-				}
-			}
+			run(t, ctx, r)
 			if r.remote {
 				r.sample("stop")
 			}
