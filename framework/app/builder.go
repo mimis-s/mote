@@ -50,7 +50,7 @@ func (b *Builder) Build() (*Application, error) {
 	}
 	node := di.NewNode()
 	a := New(node)
-	if err := node.Add(di.Supply(b.mode), di.Supply[Readiness](a)); err != nil {
+	if err := node.Add(di.Supply(b.mode), di.Supply[Readiness](a), di.Supply(ReadySignal(a.ready))); err != nil {
 		return nil, err
 	}
 	if err := node.Add(b.providers...); err != nil {

@@ -30,10 +30,13 @@ sequenceDiagram
     end
     Note over DI,C: ② 就绪 · Ready 通道关闭，业务可以开始工作
     Note over DI,C: ③ 停服 · 取消运行上下文
+    App->>C: 逆序 Seal，拒绝新请求并取消后台维护
+    App->>DI: Seal，关闭作用域准入
     opt 已登记 Registry
         App->>C: 撤下服务地址，保留租约直至排空
     end
     App->>DI: Quiesce 等待注入和回调
+    App->>C: 逆序 Quiesce，等待在途任务
     App->>C: 逆序 Drain，等待排空
     App->>C: 逆序 Stop，停止组件
     App->>DI: Close 释放剩余资源

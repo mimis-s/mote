@@ -168,7 +168,18 @@ func (t *table) refill(ctx context.Context) error {
 		if permit == nil {
 			return ErrBusy
 		}
-		g, err := t.build(ctx, int64(i+1))
+		var g *ExecutionGroup
+		var err error
+		if t.service.started {
+			// 只在后台遇到空槽时创建超时器。预热沿用应用的启动预算。
+			build, cancel := context.WithTimeout(ctx, 30*time.Second)
+			stop := context.AfterFunc(t.service.maintenance, cancel)
+			g, err = t.build(build, int64(i+1))
+			stop()
+			cancel()
+		} else {
+			g, err = t.build(ctx, int64(i+1))
+		}
 		permit.Add(-1)
 		if err != nil {
 			return err

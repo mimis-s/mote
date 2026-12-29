@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/mimis-s/mote/framework/di"
 )
@@ -27,7 +28,12 @@ type Drainer interface {
 	Drain(context.Context) error
 }
 
-// Quiescer 在普通排空前封闭入口并等待仍持有服务依赖的任务。
+// Sealer 在撤下目录和等待任何任务前停止新准入。实现须并发安全、幂等且不阻塞。
+type Sealer interface {
+	Seal()
+}
+
+// Quiescer 等待仍持有服务依赖的任务。
 // 失败时应用保留整个作用域，后续 Stop 会重试，故实现必须幂等。
 type Quiescer interface {
 	Quiesce(context.Context) error
@@ -59,12 +65,12 @@ func (o componentOwner) Open(ctx context.Context, name string, value any) (func(
 		return nil, nil
 	}
 	steps := []step{{name: name, component: component}}
-	n, err := startSteps(ctx, steps)
+	n, unstarted, err := startSteps(ctx, steps)
 	return func() error {
 		cleanup, cancel := o.app.cleanupContext(ctx)
 		defer cancel()
 		if err != nil {
-			return stopSteps(cleanup, steps[:n])
+			return errors.Join(closeUnstarted(cleanup, unstarted), stopSteps(cleanup, steps[:n]))
 		}
 		return errors.Join(drainSteps(cleanup, steps), stopSteps(cleanup, steps))
 	}, err
@@ -83,23 +89,49 @@ func (s step) call(ctx context.Context, phase string, fn func(context.Context) e
 	return nil
 }
 
-// 返回已经处理的前缀长度。Start 失败时当前组件也在清理范围内。
-func startSteps(ctx context.Context, steps []step) (int, error) {
+// 返回需要 Stop 的前缀长度和从未调用 Init 的后缀。Init 失败的组件自行清理。
+func startSteps(ctx context.Context, steps []step) (int, []step, error) {
 	for i, s := range steps {
 		if err := ctx.Err(); err != nil {
-			return i, err
+			return i, steps[i:], err
 		}
 		if err := s.call(ctx, "Init", s.component.Init); err != nil {
-			return i, err
+			return i, steps[i+1:], err
 		}
 		if err := ctx.Err(); err != nil {
-			return i + 1, err
+			return i + 1, steps[i+1:], err
 		}
 		if err := s.call(ctx, "Start", s.component.Start); err != nil {
-			return i + 1, err
+			return i + 1, steps[i+1:], err
 		}
 	}
-	return len(steps), ctx.Err()
+	return len(steps), nil, ctx.Err()
+}
+
+func sealSteps(ctx context.Context, steps []step) error {
+	var err error
+	for i := len(steps) - 1; i >= 0; i-- {
+		s := steps[i]
+		if entry, ok := s.component.(Sealer); ok {
+			err = errors.Join(err, s.call(ctx, "Seal", func(context.Context) error {
+				entry.Seal()
+				return nil
+			}))
+		}
+	}
+	return err
+}
+
+// Attach 已接管构造结果。未进入 Init 的组件只归还构造阶段取得的资源。
+func closeUnstarted(ctx context.Context, steps []step) error {
+	var err error
+	for i := len(steps) - 1; i >= 0; i-- {
+		s := steps[i]
+		if c, ok := s.component.(io.Closer); ok {
+			err = errors.Join(err, s.call(ctx, "Close", func(context.Context) error { return c.Close() }))
+		}
+	}
+	return err
 }
 
 func quiesceSteps(ctx context.Context, steps []step) error {

@@ -3,12 +3,15 @@ package actor
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mimis-s/mote/framework/app"
+	"github.com/mimis-s/mote/framework/config"
 	"github.com/mimis-s/mote/framework/di"
 	"github.com/mimis-s/mote/framework/tracing"
 )
@@ -161,6 +164,97 @@ func TestRuntimeStopRetry(t *testing.T) {
 	if !closed.Load() {
 		t.Fatal("未释放玩家资源")
 	}
+}
+
+func TestRuntimeSealBeforeDIWait(t *testing.T) {
+	ctx := context.Background()
+	node := di.NewNode()
+	check(t, node.Add(di.Single[*Runtime](), di.Transient[*struct{}]()))
+	scope := node.Service("game")
+	check(t, scope.Add(di.ScopeProvide(LimitSection("limits"))))
+	check(t, Register(scope, definition(Gateway, "Session"), definition(Player, "Player")))
+	a := app.New(node)
+	check(t, a.Start(ctx))
+	defer a.Stop(ctx)
+	r, err := di.Resolve[*Runtime](node)
+	check(t, err)
+	check(t, di.Use(ctx, node, func(*struct{}) error {
+		short, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+		defer cancel()
+		if err := a.Stop(short); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("应等待 DI 回调: %v", err)
+		}
+		if r.Run(ctx, task(Ref{"Session", 1}), ignore) != ErrClosed ||
+			r.dispatch(message{ctx: ctx, req: task(Ref{"Player", 1}), invoke: ignore}, Gateway) != ErrClosed {
+			t.Fatal("等待 DI 时仍接受入口或远端调用")
+		}
+		return nil
+	}))
+	check(t, a.Stop(ctx))
+}
+
+func TestRuntimeReleasesRouteConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.yaml")
+	check(t, os.WriteFile(path, []byte("actor: {}\n"), 0600))
+	for _, early := range []bool{false, true} {
+		file, err := config.Load(path)
+		check(t, err)
+		node := di.NewNode()
+		check(t, node.Add(di.Supply(file), di.Single[*Runtime]()))
+		check(t, node.Build())
+		r, err := di.Resolve[*Runtime](node)
+		check(t, err)
+		a := app.New(node)
+		ctx, cancel := context.WithCancel(context.Background())
+		if early {
+			cancel()
+		}
+		err = a.Start(ctx)
+		cancel()
+		if early && !errors.Is(err, context.Canceled) || !early && err != nil {
+			t.Fatal(err)
+		}
+		check(t, a.Stop(context.Background()))
+		if r.settings.Get() != nil {
+			t.Fatalf("未释放路由订阅，启动前取消=%v", early)
+		}
+	}
+}
+
+func TestRuntimeStopCancelsRefill(t *testing.T) {
+	d := poolDef("Activity", 1)
+	var calls atomic.Int32
+	entered := make(chan struct{})
+	d.Members[0] = Factory("Activity", func(ctx context.Context, _ int64, _ *testDeps) (*testActor, error) {
+		if calls.Add(1) == 1 {
+			return new(testActor), nil
+		}
+		close(entered)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	r, a, _ := setupRuntime(t, d)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// 手动推进一轮维护，避免依赖一秒定时器。
+	check(t, r.Stop(ctx))
+	err := r.dispatch(message{ctx: ctx, req: task(Ref{"Activity", 1}), invoke: func(any, Context) error {
+		panic("触发补池")
+	}}, Player)
+	if !errors.Is(err, ErrPanic) {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { r.maintain(ctx, 0); close(done) }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	stop, release := context.WithTimeout(ctx, time.Second)
+	defer release()
+	check(t, a.StopService(stop, "game"))
+	<-done
 }
 
 // 直接复用同一个环境，避免依赖 sync.Pool 是否恰好返回了上次的对象。

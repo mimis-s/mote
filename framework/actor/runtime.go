@@ -59,17 +59,20 @@ type Runtime struct {
 }
 
 type serviceRuntime struct {
-	spans     map[string]*actorSpans // 仅在启用执行组追踪时按成员类型预建共享描述。
-	publisher event.Publisher        // 可选的节点级消息发布入口。
-	runtime   *Runtime               // 所属节点。
-	name      string                 // 服务作用域名称。
-	scope     *di.Container          // 仅用于启动装配。
-	limiter   *Limiter               // 本服务共享的执行和等待额度。
-	tables    []*table               // 每种执行组只登记一次。
-	gate      sync.RWMutex           // 准入使用非阻塞读锁，停服独占后不再开放。
-	started   bool                   // 由应用按顺序调用启停钩子。
-	seal      sync.Once              // 多次停服只封闭一次。
-	done      chan struct{}          // 在途调用和维护操作已经结束。
+	spans       map[string]*actorSpans // 仅在启用执行组追踪时按成员类型预建共享描述。
+	publisher   event.Publisher        // 可选的节点级消息发布入口。
+	runtime     *Runtime               // 所属节点。
+	name        string                 // 服务作用域名称。
+	scope       *di.Container          // 仅用于启动装配。
+	limiter     *Limiter               // 本服务共享的执行和等待额度。
+	tables      []*table               // 每种执行组只登记一次。
+	gate        sync.RWMutex           // 准入使用非阻塞读锁，停服独占后不再开放。
+	started     bool                   // 由应用按顺序调用启停钩子。
+	sealed      atomic.Bool            // 封闭外部请求，已有组内调用仍可按服务顺序排空。
+	maintenance context.Context        // 本服务后台补充实例的生存期。
+	cancel      context.CancelFunc     // 单独停服时立即打断后台构造。
+	drain       sync.Once              // 多次停服只启动一次排空等待。
+	done        chan struct{}          // 在途调用和维护操作已经结束。
 }
 
 // RouteInfo 只描述目标服务和默认策略。每次调用仍由 Router 从注册中心选择实际节点。
@@ -202,27 +205,35 @@ func (r *Runtime) Start(context.Context) error {
 	return nil
 }
 
-func (r *Runtime) Stop(context.Context) error {
+// Seal 在等待服务读锁前取消后台维护，避免停服与补池互相等待。
+func (r *Runtime) Seal() {
 	if r.cancel != nil {
 		r.cancel()
-		r.wg.Wait()
 	}
-	return nil
+}
+
+func (r *Runtime) Stop(context.Context) error {
+	r.Seal()
+	r.wg.Wait()
+	return r.Close()
 }
 
 func (r *Runtime) maintain(ctx context.Context, index int) {
 	for _, s := range r.services {
-		if !s.gate.TryRLock() {
+		if s.sealed.Load() || !s.gate.TryRLock() {
 			continue
 		}
 		for _, t := range s.tables {
+			if ctx.Err() != nil || s.sealed.Load() {
+				break
+			}
 			var err error
 			if t.Strategy == Spread {
 				err = t.refill(ctx)
 			} else if t.IdleTimeout > 0 {
 				err = t.sweep(index)
 			}
-			if err != nil {
+			if err != nil && !s.sealed.Load() && ctx.Err() == nil {
 				slog.Error("Actor 实例维护失败", "service", s.name, "kind", t.Members[0].kind, "error", err)
 			}
 		}
@@ -257,35 +268,47 @@ func (s *serviceRuntime) Start(ctx context.Context) error {
 	return nil
 }
 
+func (s *serviceRuntime) Seal() {
+	s.sealed.Store(true)
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
 // Quiesce 封闭该服务。超时后继续保留实例和依赖，下一次停服沿用原先的等待。
 func (s *serviceRuntime) Quiesce(ctx context.Context) error {
+	s.Seal()
 	if !s.started {
 		return nil
 	}
-	s.seal.Do(func() { go func() { s.gate.Lock(); close(s.done) }() })
+	s.drain.Do(func() { go func() { s.gate.Lock(); close(s.done) }() })
 	select {
 	case <-s.done:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		select {
+		case <-s.done:
+			return nil
+		default:
+			return ctx.Err()
+		}
 	}
 }
 
-func (s *serviceRuntime) Stop(context.Context) error {
-	// 启动回滚没有预排空阶段，同样不能提前关闭仍在使用的实例。
-	if err := s.Quiesce(context.Background()); err != nil {
+func (s *serviceRuntime) Stop(ctx context.Context) error {
+	if err := s.Quiesce(ctx); err != nil {
 		return err
 	}
 	var err error
 	for _, t := range s.tables {
 		for i := range t.shards {
 			for _, e := range t.shards[i].entries {
-				err = errors.Join(err, t.dispose(e.group))
+				err = errors.Join(err, t.dispose(ctx, e.group))
 			}
 		}
 		for i := range t.slots {
 			if g := t.slots[i].Load(); g != nil {
-				err = errors.Join(err, t.dispose(g))
+				err = errors.Join(err, t.dispose(ctx, g))
 			}
 		}
 		t.shards, t.slots, t.factories = nil, nil, nil
@@ -294,8 +317,8 @@ func (s *serviceRuntime) Stop(context.Context) error {
 	return err
 }
 
-func (t *table) dispose(g *ExecutionGroup) error {
-	if err := g.Drain(context.Background()); err != nil {
+func (t *table) dispose(ctx context.Context, g *ExecutionGroup) error {
+	if err := g.Drain(ctx); err != nil {
 		return err
 	}
 	return t.release(g)
@@ -354,7 +377,7 @@ func (r *Runtime) keyed(ctx context.Context, ref Ref) (*table, error) {
 	if t.Strategy != Keyed {
 		return nil, ErrInvalidRequest
 	}
-	if !t.service.gate.TryRLock() {
+	if t.service.sealed.Load() || !t.service.gate.TryRLock() {
 		return nil, ErrClosed
 	}
 	return t, nil

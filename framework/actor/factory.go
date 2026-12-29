@@ -168,6 +168,7 @@ type registration struct {
 
 func (reg registration) Constructor(r *Runtime, l *Limiter, pub di.Optional[event.Publisher]) (*serviceRuntime, error) {
 	s := &serviceRuntime{publisher: pub.Value, runtime: r, name: reg.scope.Name(), scope: reg.scope, limiter: l, done: make(chan struct{})}
+	s.maintenance, s.cancel = context.WithCancel(context.Background())
 	s.gate.Lock() // 服务预热完成前拒绝请求。
 	for _, d := range reg.defs {
 		// 启动时会清空已装配的工厂，不能改写可被其他节点复用的原始声明。

@@ -68,7 +68,7 @@ func (r *Runtime) registerEvents(service string, routes []EventRoute) error {
 // EventServiceDone 允许节点级订阅者在所属服务单独停服时退出。
 func (r *Runtime) EventServiceDone(kind string) <-chan struct{} {
 	if t := r.kinds[kind]; t != nil {
-		return t.service.done
+		return t.service.maintenance.Done()
 	}
 	return nil
 }

@@ -154,23 +154,34 @@ func (c *Container) endUse() {
 	}
 }
 
-// Quiesce 拒绝新的使用请求，等待当前作用域及其子服务的注入、回调和清理结束。
-// 等待超时时保留共享资源，允许再次等待。
-func (c *Container) Quiesce(ctx context.Context) error {
+// Seal 只关闭当前作用域及子服务的准入，不等待在途任务或释放依赖。
+func (c *Container) Seal() error {
 	if c == nil || c.current.Load() == nil {
 		return fmt.Errorf("di: container not built")
 	}
 	root := c.root()
 	root.mu.Lock()
+	defer root.mu.Unlock()
 	if root.attaching {
-		root.mu.Unlock()
 		return fmt.Errorf("di: ownership transfer in progress")
 	}
-	var pending []<-chan struct{}
 	for _, scope := range c.scopes() {
 		scope.current.Store(closedSnapshot)
+	}
+	return nil
+}
+
+// Quiesce 拒绝新的使用请求，等待当前作用域及其子服务的注入、回调和清理结束。
+// 等待超时时保留共享资源，允许再次等待。
+func (c *Container) Quiesce(ctx context.Context) error {
+	if err := c.Seal(); err != nil {
+		return err
+	}
+	root := c.root()
+	root.mu.Lock()
+	var pending []<-chan struct{}
+	for _, scope := range c.scopes() {
 		if scope.users > 0 {
-			// 只有停服与回调重叠时才需要分配等待通道。
 			if scope.idle == nil {
 				scope.idle = make(chan struct{})
 			}

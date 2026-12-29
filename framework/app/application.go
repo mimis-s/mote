@@ -37,6 +37,7 @@ type Application struct {
 	ready     chan struct{} // 所有组件启动成功后关闭，通知等待方节点已就绪。
 	done      chan struct{} // 节点停服或启动失败清理结束后关闭。
 	steps     []step        // 按启动顺序保存仍由应用管理的组件。
+	rollback  bool          // 启动失败后重试清理时仍跳过业务 Drain。
 	services  []string      // 当前节点实际启用、尚未撤下的服务名称。
 	directory Directory     // 可选的节点级目录，只在所有组件启动成功后发布。
 	loss      error         // 节点身份失效或入口异常退出触发的停服原因。
@@ -67,6 +68,9 @@ func New(node *di.Container) *Application {
 type Readiness interface {
 	IsReady() bool
 }
+
+// ReadySignal 由 Builder 注入。入口等待就绪时也必须监听自身的关闭信号。
+type ReadySignal <-chan struct{}
 
 // IsReady 仅在节点成功发布且尚未进入停服流程时返回 true。
 // 单独停止服务不会改变节点状态。失去租约后即使仍在等待清理，也必须立即摘流。
@@ -148,15 +152,21 @@ func (a *Application) Start(ctx context.Context) error {
 	// 先检查节点目录是否唯一，避免配置错误时向多个后端申请身份。
 	a.directory, err = a.nodeDirectory()
 	var n int
+	unstarted := a.steps
 	if err == nil {
-		n, err = startSteps(ctx, a.steps)
+		n, unstarted, err = startSteps(ctx, a.steps)
 	}
 	var failed <-chan error
 	if err == nil {
 		failed, err = a.openEntrances(ctx)
 	}
-	if err == nil && a.directory != nil {
+	publishing := err == nil && a.directory != nil
+	var lost <-chan error
+	if publishing {
 		err = a.publish(ctx, a.services)
+		if err == nil {
+			lost = a.directory.Lost()
+		}
 	}
 	a.mu.Lock()
 	a.cancelStart = nil
@@ -164,26 +174,33 @@ func (a *Application) Start(ctx context.Context) error {
 		err = ctx.Err()
 	}
 	if err == nil {
+		select {
+		case err = <-failed:
+		case err = <-lost:
+		default:
+		}
+	}
+	if err == nil {
 		a.phase = running
-		if a.directory != nil || failed != nil {
+		if lost != nil || failed != nil {
 			a.autoStop = make(chan error, 1)
-			go a.watchNode(failed)
+			go a.watchNode(failed, lost)
 		}
 		close(a.ready)
 		a.finish()
 		a.mu.Unlock()
 		return nil
 	}
+	// 复用停服流程和等待预算。超时后只保留可重试的已初始化前缀。
+	a.steps = a.steps[:n:n]
+	a.phase, a.rollback = closing, true
+	if !publishing {
+		a.directory = nil
+	}
 	a.mu.Unlock()
-
-	// 回滚只停止已初始化的组件，不执行正常排空。最后才释放它们依赖的对象。
 	cleanup, release := a.cleanupContext(ctx)
 	defer release()
-	stopErr := errors.Join(stopSteps(cleanup, a.steps[:n]), a.node.Close())
-	a.mu.Lock()
-	a.finishStop(stopErr)
-	a.mu.Unlock()
-	return errors.Join(err, stopErr)
+	return errors.Join(err, a.shutdown(cleanup, "", a.node, a.steps, unstarted))
 }
 
 func (a *Application) nodeDirectory() (Directory, error) {
@@ -235,11 +252,7 @@ func (a *Application) openEntrances(ctx context.Context) (<-chan error, error) {
 	return failures, ctx.Err()
 }
 
-func (a *Application) watchNode(failed <-chan error) {
-	var lost <-chan error
-	if a.directory != nil {
-		lost = a.directory.Lost()
-	}
+func (a *Application) watchNode(failed, lost <-chan error) {
 	var cause error
 	select {
 	case <-a.done:
@@ -252,10 +265,19 @@ func (a *Application) watchNode(failed <-chan error) {
 	}
 	a.mu.Lock()
 	a.loss = cause
+	// 单服务正在排空时，整节点失权不能等它结束才停止其他入口。
+	var active []step
+	if a.phase == running && a.busy != nil {
+		active = slices.Clone(a.steps)
+	}
 	a.mu.Unlock()
 	ctx, cancel := a.cleanupContext(context.Background())
 	defer cancel()
-	err := a.Stop(ctx)
+	var err error
+	if active != nil {
+		err = errors.Join(sealSteps(ctx, active), a.node.Seal())
+	}
+	err = errors.Join(err, a.Stop(ctx))
 	if !errors.Is(err, cause) {
 		err = errors.Join(cause, err)
 	}
@@ -281,7 +303,13 @@ func (a *Application) stop(ctx context.Context, name string) error {
 	if target == nil {
 		return err
 	}
+	return a.shutdown(ctx, name, target, steps, nil)
+}
 
+func (a *Application) shutdown(ctx context.Context, name string, target *di.Container, steps, unstarted []step) error {
+	// 先封闭全部入口。目录网络调用、DI 使用者和各组件都可能耗尽剩余预算。
+	err := errors.Join(sealSteps(ctx, steps), target.Seal())
+	unused := closeUnstarted(ctx, unstarted)
 	var withdraw error
 	if a.directory != nil {
 		if name == "" {
@@ -292,16 +320,22 @@ func (a *Application) stop(ctx context.Context, name string) error {
 		withdraw = a.publish(ctx, a.services)
 	}
 	// 等待超时保留组件和依赖，允许再次 Stop。排空开始后则尽量完成所有清理。
-	if err = target.Quiesce(ctx); err == nil {
+	if err == nil {
+		err = target.Quiesce(ctx)
+	}
+	if err == nil {
 		err = quiesceSteps(ctx, steps)
 	}
 	if err != nil {
 		a.mu.Lock()
 		a.finish()
 		a.mu.Unlock()
-		return errors.Join(withdraw, err)
+		return errors.Join(unused, withdraw, err)
 	}
-	err = errors.Join(withdraw, drainSteps(ctx, steps), stopSteps(ctx, steps), target.Close(), ctx.Err())
+	if !a.rollback {
+		err = drainSteps(ctx, steps)
+	}
+	err = errors.Join(unused, withdraw, err, stopSteps(ctx, steps), target.Close(), ctx.Err())
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -346,6 +380,9 @@ func (a *Application) beginStop(ctx context.Context, name string) (*di.Container
 	if name == "" {
 		a.phase, a.busy = closing, make(chan struct{})
 		return a.node, a.steps, nil
+	}
+	if a.phase == closing || a.loss != nil {
+		return nil, nil, fmt.Errorf("app: node is closing")
 	}
 
 	target := a.node.Service(name)

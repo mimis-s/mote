@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1250" viewBox="0 0 1080 1250" role="img" aria-labelledby="title desc" lang="zh-CN">
   <title id="title">Mote App 节点构建与组件启停</title>
-  <desc id="desc">main.go 使用 app.NewBuilder 创建构建器，设置模式、选择服务并登记依赖。Build 为选中的服务创建独立作用域，调用 Register 后校验依赖、检测循环、拓扑排序、构造共享对象并发布快照。应用运行时接管组件，依次初始化和启动。全部成功后通知就绪。正常停服时排空并逆序停止，启动失败时跳过排空，逆序停止已初始化组件。两条路径最终均由 DI 释放普通资源。</desc>
+  <desc id="desc">main.go 使用 app.NewBuilder 创建构建器，设置模式、选择服务并登记依赖。Build 为选中的服务创建独立作用域，调用 Register 后校验依赖、检测循环、拓扑排序、构造共享对象并发布快照。应用运行时接管组件，依次初始化和启动。目录发布成功后通知就绪。正常停服和启动回滚都先关闭入口并等待在途任务，回滚跳过业务 Drain。应用逆序停止已初始化组件，最终由 DI 释放普通资源。</desc>
   <defs>
     <style>
       text { font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif; font-size: 20px; fill: #193550 }
@@ -146,7 +146,7 @@
     <text x="414" y="974" class="code">Init → Start</text>
     <text x="414" y="1007" class="note">按依赖顺序逐个执行</text>
     <text x="663" y="974" class="code green">Ready()</text>
-    <text x="663" y="1007" class="note">全部启动后关闭通道</text>
+    <text x="663" y="1007" class="note">发布成功后关闭通道</text>
     <text x="913" y="974" class="code green">Running</text>
     <text x="913" y="1007" class="note">等待取消或停服</text>
   </g>
@@ -161,14 +161,14 @@
   <g class="icon" color="#a0431a" transform="translate(85 1086)">
     <path d="M8 2L1 9 8 16M2 9H16A8 8 0 0 1 16 25H11"/>
   </g>
-  <text x="121" y="1107" class="rust" font-weight="700">启动失败，跳过排空</text>
-  <text x="85" y="1144" class="code rust">Stop → Close</text>
+  <text x="121" y="1107" class="rust" font-weight="700">启动失败，跳过 Drain</text>
+  <text x="85" y="1144" class="code rust" style="font-size:18px">Seal → Quiesce → Stop → Close</text>
   <text x="85" y="1176" class="note">逆序停止已完成 Init 的组件，释放资源</text>
   <rect x="499" y="1072" width="521" height="124" rx="12" fill="#ecf3ff" stroke="#bdd3f2" stroke-width="1.5"/>
   <g class="icon" color="#2159a6" transform="translate(523 1087)">
     <path d="M13 0V12M6 4A12 12 0 1 0 20 4"/>
   </g>
   <text x="561" y="1107" class="blue" font-weight="700">正常停服</text>
-  <text x="523" y="1144" class="code blue" style="font-size:22px">Quiesce → Drain → Stop → Close</text>
+  <text x="523" y="1144" class="code blue" style="font-size:19px">Seal → Quiesce → Drain → Stop → Close</text>
   <text x="523" y="1176" class="note">等待在途操作，逆序排空、停止，最后由 DI 释放资源</text>
 </svg>

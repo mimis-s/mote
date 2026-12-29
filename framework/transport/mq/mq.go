@@ -101,7 +101,7 @@ func Register(b *app.Builder, cfg Config) {
 		di.Bind[clock.Notifier, *client]())
 }
 
-func (f factory) Constructor(mode app.Mode, r *actor.Runtime, file di.Optional[*config.Config], gateway di.Optional[GatewayDispatch], tr di.Optional[tracing.Provider]) (*client, error) {
+func (f factory) Constructor(mode app.Mode, r *actor.Runtime, ready app.ReadySignal, file di.Optional[*config.Config], gateway di.Optional[GatewayDispatch], tr di.Optional[tracing.Provider]) (*client, error) {
 	live, err := config.Section[Config]("mq").WithDefaults(file.Value, func() Config { return f.cfg.defaults(mode) })
 	if err != nil {
 		return nil, err
@@ -111,7 +111,7 @@ func (f factory) Constructor(mode app.Mode, r *actor.Runtime, file di.Optional[*
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return &client{cfg: cfg, mode: mode, r: r, gateway: gateway.Value, tracer: tr.Value}, nil
+	return &client{cfg: cfg, mode: mode, r: r, gateway: gateway.Value, tracer: tr.Value, nodeReady: ready}, nil
 }
 
 type senderFactory struct{}

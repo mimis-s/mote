@@ -20,20 +20,21 @@ import (
 
 // client 仅在节点内装配，业务只注入 event.Publisher 和 Snapshot。
 type client struct {
-	tracer   tracing.Provider    // 可选的消息发布与消费追踪器。
-	counters                     // 节点累计统计。
-	cfg      Config              // 启动时确定的配置。
-	mode     app.Mode            // 单点和集群共用同一传输方式。
-	r        *actor.Runtime      // 本机路由和执行组入口。
-	gateway  GatewayDispatch     // 网关的会话归属分发器。
-	nc       *nats.Conn          // 进程共享连接。
-	js       jetstream.JetStream // 可靠消息上下文。
-	ready    atomic.Bool         // 允许发布的时间窗口。
-	stop     chan struct{}       // 节点关闭时通知尚未单独停服的订阅者。
-	mu       sync.Mutex          // 保护停服与新回调进入。
-	closed   bool                // 禁止新回调。
-	wg       sync.WaitGroup      // 已进入的业务回调。
-	done     chan struct{}       // 拉取停止且在途回调全部退出。
+	tracer    tracing.Provider    // 可选的消息发布与消费追踪器。
+	counters                      // 节点累计统计。
+	cfg       Config              // 启动时确定的配置。
+	mode      app.Mode            // 单点和集群共用同一传输方式。
+	r         *actor.Runtime      // 本机路由和执行组入口。
+	gateway   GatewayDispatch     // 网关的会话归属分发器。
+	nc        *nats.Conn          // 进程共享连接。
+	js        jetstream.JetStream // 可靠消息上下文。
+	ready     atomic.Bool         // 允许发布的时间窗口。
+	nodeReady app.ReadySignal     // 等待目录发布成功后再处理业务事件。
+	stop      chan struct{}       // 节点关闭时通知尚未单独停服的订阅者。
+	mu        sync.Mutex          // 保护停服与新回调进入。
+	closed    bool                // 禁止新回调。
+	wg        sync.WaitGroup      // 已进入的业务回调。
+	done      chan struct{}       // 拉取停止且在途回调全部退出。
 }
 
 func (c *client) Init(context.Context) error { return nil }
@@ -151,7 +152,15 @@ func (c *client) BeforePublish(ctx context.Context, fail func(error)) error {
 	}
 	for _, route := range normal {
 		subject := c.subject(route.Type)
-		handler := func(msg *nats.Msg) { c.process(route, msg.Data, msg.Header, nil) }
+		done := c.r.EventServiceDone(owner(route))
+		handler := func(msg *nats.Msg) {
+			select {
+			case <-c.nodeReady:
+				c.process(done, route, msg.Data, msg.Header, nil)
+			case <-c.stop:
+			case <-done:
+			}
+		}
 		var sub *nats.Subscription
 		var err error
 		if route.Type.Scope == event.TargetedScope {
@@ -162,48 +171,77 @@ func (c *client) BeforePublish(ctx context.Context, fail func(error)) error {
 		if err != nil {
 			return err
 		}
-		done := c.r.EventServiceDone(owner(route))
 		stops[done] = append(stops[done], func() { _ = sub.Unsubscribe() })
 	}
 	for p, consumer := range consumers {
-		for range c.cfg.Workers {
-			worker, err := consumer.Consume(func(msg jetstream.Msg) {
-				c.process(p.routes[msg.Subject()], msg.Data(), msg.Headers(), msg)
-			}, jetstream.PullMaxMessages(1), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
-				if errors.Is(err, jetstream.ErrConsumerDeleted) || errors.Is(err, jetstream.ErrStreamNotFound) {
-					fail(err)
-					return
-				}
-				slog.Warn("MQ 拉取异常", "consumer", p.name, "error", err)
-			}))
-			if err != nil {
-				return err
-			}
-			done := c.r.EventServiceDone(p.kind)
-			stops[done] = append(stops[done], worker.Stop)
-		}
+		c.wg.Add(1)
+		go c.consume(p, consumer, fail)
 	}
 	return c.nc.FlushWithContext(ctx)
 }
 
-// Quiesce 仅停止当前节点的订阅，未确认的消息由存活节点接管。
-func (c *client) Quiesce(ctx context.Context) error {
+// 就绪前只创建并验证持久消费者，不占用投递次数和确认窗口。
+func (c *client) consume(p *plan, consumer jetstream.Consumer, fail func(error)) {
+	defer c.wg.Done()
+	done := c.r.EventServiceDone(p.kind)
+	select {
+	case <-c.nodeReady:
+	case <-c.stop:
+		return
+	case <-done:
+		return
+	}
+	for range c.cfg.Workers {
+		select {
+		case <-c.stop:
+			return
+		case <-done:
+			return
+		default:
+		}
+		worker, err := consumer.Consume(func(msg jetstream.Msg) {
+			c.process(done, p.routes[msg.Subject()], msg.Data(), msg.Headers(), msg)
+		}, jetstream.PullMaxMessages(1), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
+			if errors.Is(err, jetstream.ErrConsumerDeleted) || errors.Is(err, jetstream.ErrStreamNotFound) {
+				fail(err)
+				return
+			}
+			slog.Warn("MQ 拉取异常", "consumer", p.name, "error", err)
+		}))
+		if err != nil {
+			fail(fmt.Errorf("mq: start consumer %s: %w", p.name, err))
+			return
+		}
+		defer worker.Stop()
+	}
+	select {
+	case <-done:
+	case <-c.stop:
+	}
+}
+
+// Seal 停止拉取并拒绝新回调，仍允许在途业务发布事件。
+func (c *client) Seal() {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if !c.closed {
 		c.closed = true
+		if c.stop != nil {
+			close(c.stop)
+		}
 		c.done = make(chan struct{})
 		go func() {
-			if c.stop != nil {
-				close(c.stop)
-			}
 			c.wg.Wait()
 			close(c.done)
 		}()
 	}
-	done := c.done
-	c.mu.Unlock()
+}
+
+// Quiesce 仅停止当前节点的订阅，未确认的消息由存活节点接管。
+func (c *client) Quiesce(ctx context.Context) error {
+	c.Seal()
 	select {
-	case <-done:
+	case <-c.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

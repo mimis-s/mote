@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/mimis-s/mote/framework/transport/rpc/wire"
@@ -19,6 +20,7 @@ type Push struct {
 	ctx         context.Context             // 取消时中断阻塞的读写。
 	cancel      context.CancelCauseFunc     // 首个终止原因获胜。
 	done        chan struct{}               // 流和回调全部退出。
+	gapCalls    sync.WaitGroup              // 仅登记入队失败后需要在队列锁外执行的通知。
 	err         error                       // 关闭 done 前写入。
 	timer       *time.Timer                 // 有未确认数据时检测进度。
 	expires     time.Time                   // 在队列锁内更新，隔离过期的定时器回调。
@@ -113,12 +115,16 @@ func (p *Push) Enqueue(u *wire.Update, deadline time.Time) error {
 	if err != nil && err != ErrClosed {
 		q.stats.Rejected++
 		notify = q.gap(u.Binding)
+		if notify {
+			p.gapCalls.Add(1)
+		}
 		if q.tooManyGaps() {
 			p.cancel(ErrBusy)
 		}
 	}
 	q.mu.Unlock()
 	if notify {
+		defer p.gapCalls.Done()
 		p.gap(proto.Clone(u.Binding).(*wire.Binding))
 	}
 	return err
@@ -362,6 +368,8 @@ func (p *Push) finish(err error) {
 	q.stats.Pending, q.stats.Items, q.stats.Bytes = 0, 0, 0
 	q.stats.Gaps += uint64(len(missing))
 	q.mu.Unlock()
+	// 已在同一把锁下封闭入队，之后不会再登记新的缺口通知。
+	p.gapCalls.Wait()
 
 	stage, o := classify(err)
 	switch err {

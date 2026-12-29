@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -430,6 +431,127 @@ func TestNATSDelivery(t *testing.T) {
 	if !errors.Is(PublishGlobal(pub, opened{}, 17), actor.ErrClosed) {
 		t.Fatal("停服后仍然可发布")
 	}
+}
+
+type pausedDirectory struct {
+	publishing chan struct{} // 目录已开始发布，节点仍未就绪。
+	result     chan error    // 控制目录发布成功或失败。
+}
+
+func (*pausedDirectory) Init(context.Context) error  { return nil }
+func (*pausedDirectory) Start(context.Context) error { return nil }
+func (*pausedDirectory) Stop(context.Context) error  { return nil }
+func (*pausedDirectory) Lost() <-chan error          { return nil }
+func (d *pausedDirectory) PublishServices(ctx context.Context, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	close(d.publishing)
+	select {
+	case err := <-d.result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestNATSWaitForReady(t *testing.T) {
+	url := testkit.NATS(t)
+	for _, rollback := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		a, s, out := setup(t, url, app.Cluster, []string{"rank"}, nil, di.Single[*pausedDirectory]())
+		d := resolve[*pausedDirectory](t, s)
+		d.publishing, d.result = make(chan struct{}), make(chan error, 1)
+		started := make(chan error, 1)
+		go func() { started <- a.Start(ctx) }()
+		select {
+		case <-d.publishing:
+		case err := <-started:
+			t.Fatalf("未等待发布结果: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		pub := WithPublisher(ctx, resolve[event.Publisher](t, s))
+		id := int64(101)
+		if rollback {
+			id += 10
+		}
+		must(t, PublishGlobal(pub, opened{}, id))
+		must(t, PublishGlobal(pub, settled{MatchID: 8}, id+1))
+		select {
+		case got := <-out:
+			t.Fatalf("未就绪时已经执行业务: %+v", got)
+		case <-time.After(100 * time.Millisecond):
+		}
+		if rollback {
+			failure := errors.New("目录发布失败")
+			d.result <- failure
+			if err := <-started; !errors.Is(err, failure) || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("回滚没有正常结束: %v", err)
+			}
+			if len(out) != 0 {
+				t.Fatal("回滚时执行了积压事件")
+			}
+			next, scope, delivered := setup(t, url, app.Cluster, []string{"rank"}, nil)
+			must(t, next.Start(ctx))
+			stats := resolve[Snapshot](t, scope)
+			got := receive(t, delivered)
+			must(t, next.Stop(ctx))
+			if v := stats(); got.id != id+1 || v.Handled != 1 || v.Retried != 0 {
+				t.Fatalf("回滚前不应拉取可靠事件: %+v, %+v", got, v)
+			}
+			continue
+		}
+		d.result <- nil
+		must(t, <-started)
+		first, second := receive(t, out), receive(t, out)
+		if first.id == second.id || first.id+second.id != 2*id+1 {
+			t.Fatalf("就绪后事件错误: %+v %+v", first, second)
+		}
+		must(t, a.Stop(ctx))
+	}
+}
+
+func TestNATSSlowHandlerAckProgress(t *testing.T) {
+	url := testkit.NATS(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	calls, release := make(chan int64, 4), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	a, s, _ := setup(t, url, app.Cluster, []string{"gateway"}, func(ctx context.Context, _ actor.EventRoute, m event.Message) error {
+		calls <- m.ID
+		<-release
+		return nil
+	})
+	c := resolve[*client](t, s)
+	c.cfg.Timeout, c.cfg.Workers = 250*time.Millisecond, 2
+	must(t, a.Start(ctx))
+	pub := WithPublisher(ctx, resolve[event.Publisher](t, s))
+	must(t, PublishTargeted(pub, 7, reward{Amount: 1}, 81))
+	select {
+	case <-calls:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// 跨过原始 AckWait，第二个 Worker 应仍在等待。
+	select {
+	case id := <-calls:
+		t.Fatalf("续期期间重复处理 %d", id)
+	case <-time.After(700 * time.Millisecond):
+	}
+	// 续期有上限，挂起的处理不得永久占有投递凭据。
+	select {
+	case id := <-calls:
+		if id != 81 {
+			t.Fatal(id)
+		}
+	case <-ctx.Done():
+		t.Fatal("续期达到上限仍未重投")
+	}
+	unblock()
+	must(t, a.Stop(ctx))
 }
 
 func TestNATSSharedConsumer(t *testing.T) {

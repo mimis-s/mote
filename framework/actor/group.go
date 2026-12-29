@@ -185,6 +185,12 @@ func (g *ExecutionGroup) Drain(ctx context.Context) error {
 	}
 	done := g.drained
 	g.mu.Unlock()
+	// 已经排空时，即使清理预算刚好耗尽也能安全释放实例。
+	select {
+	case <-done:
+		return nil
+	default:
+	}
 	select {
 	case <-done:
 		return nil

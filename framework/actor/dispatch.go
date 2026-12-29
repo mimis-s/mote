@@ -210,6 +210,10 @@ func (r *Runtime) dispatch(m message, from Role) error {
 }
 
 func (t *table) dispatch(m message, from Role) (err error) {
+	// RPC、MQ 和根请求没有上游执行帧。已准入的本地调用链可继续向下排空。
+	if m.previous == nil && t.service.sealed.Load() {
+		return ErrClosed
+	}
 	r := t.service.runtime
 	if r.observer != nil {
 		start := time.Now()

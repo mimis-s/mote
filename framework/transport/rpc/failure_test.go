@@ -136,6 +136,38 @@ func TestPushHalfOpenRecovery(t *testing.T) {
 	}
 }
 
+func TestPushWaitsForEnqueueGap(t *testing.T) {
+	gate := newGatewayGate()
+	c, ctx := connected(t, &testServer{push: gate.serve}, Policy{})
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	p, err := c.OpenPush(ctx, PushConfig{OnGap: func(*wire.Binding) {
+		close(entered)
+		<-release
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- p.Enqueue(update(1), time.Now().Add(-time.Second)) }()
+	receive(t, ctx, entered)
+	p.cancel(context.Canceled)
+	select {
+	case <-p.Done():
+		t.Fatal("入队缺口回调尚未退出就关闭了推送流")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unblock()
+	if err := receive(t, ctx, result); !errors.Is(err, ErrGap) {
+		t.Fatal(err)
+	}
+	receive(t, ctx, p.Done())
+	if !errors.Is(p.Wait(), context.Canceled) {
+		t.Fatal(p.Wait())
+	}
+}
+
 func TestExpiredBacklogIsolation(t *testing.T) {
 	gate := newGatewayGate()
 	c, ctx := connected(t, &testServer{push: gate.serve}, Policy{})

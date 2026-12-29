@@ -27,7 +27,7 @@ func run(ctx context.Context) error {
 
 示例中的 `Server` 是业务自定义的组件。构造方法可直接接收 `app.Mode`。默认模式为 `app.Standalone`，也可指定 `app.Cluster` 并选择服务。
 
-节点可接入一个 [Registry](../registry/README.md)。若根容器中有多个实现 `app.Directory` 的受管组件，应用会在第一个 `Init` 前拒绝启动。全部组件启动成功后才发布已启用的服务，发布失败会回滚。停止单个服务时先更新目录，整节点停服时先撤下所有服务，再排空和释放。
+节点可接入一个 [Registry](../registry/README.md)。若根容器中有多个实现 `app.Directory` 的受管组件，应用会在第一个 `Init` 前拒绝启动。全部组件启动成功后才发布已启用的服务，发布失败会回滚。停服先关闭目标作用域的入口，再更新目录、等待在途任务并释放资源。
 
 - `Add` 可分批追加节点依赖，沿用 [DI 注册规则](../di/README.md#注册时怎么选)。模式由 Builder 自动提供，重复登记会报错。
 - `Build` 校验依赖、构造共享对象，成功后返回尚未启动的应用。决定放弃启动时调用 `a.Stop(ctx)` 释放资源，此时不会执行组件钩子。
@@ -93,7 +93,7 @@ func runNode(ctx context.Context, args []string) error {
 - **已有容器**　仍可通过 `app.New(node)` 接入。此时由 `Start` 或 `Run` 触发 DI 构建，启动前容器归调用方管理。
 - **手动控制**　`a.Start(ctx)` 成功后可以工作。`a.StopService(ctx, "player")` 只停玩家服务，`a.Stop(ctx)` 停止剩余服务和节点。应用接管后统一通过应用关闭。
 
-`a.Ready()` 返回的通道在全部启动成功后关闭。启动失败时通道保持打开，异步启动的调用方也要监听 `Run` 的返回错误。已停止的应用不能重启。
+`a.Ready()` 返回的通道在全部组件启动且目录发布成功后关闭。Builder 将同一通道以 `app.ReadySignal` 注入容器。组件应在后台等待该信号，同时监听自身关闭信号。不要在 `Start` 或 `BeforePublish` 内同步等待就绪。启动失败时通道保持打开，异步启动的调用方也要监听 `Run` 的返回错误。已停止的应用不能重启。
 
 `a.IsReady()` 查询节点当前是否接收流量。节点启动、发布成功后返回 true，整节点开始停服或收到节点身份丢失、入口异常通知后返回 false。单独停止一个 Service 不影响该状态。Builder 将 `app.Readiness` 注入节点容器，[Management 插件](../../plugins/management/README.md) 通过该接口提供 `/readyz`。
 
@@ -119,16 +119,17 @@ type Drainer interface {
 | 阶段 | 实际顺序 | 组件的责任 |
 | --- | --- | --- |
 | 启动 | 节点先于服务，服务按创建顺序。每个作用域按依赖顺序逐个执行 `Init → Start` | 在 `Init` 获取资源，在 `Start` 启动工作并确认可用 |
-| 正常停服 | 拒绝新请求，等 `Inject` 和 `Use` 返回，逆序执行可选的 `Quiesce`，通过后再分别逆序执行 `Drain` 和 `Stop` | 排空在途任务，退出工作循环并释放自有资源 |
+| 正常停服 | 逆序 `Seal`，关闭 DI 准入，撤下目录，等 `Inject` 和 `Use` 返回，再分阶段逆序执行 `Quiesce → Drain → Stop` | 排空在途任务，退出工作循环并释放自有资源 |
 | 一次性组件 | `Init → Start → 回调 → Drain → Stop` | 回调报错或 panic 时仍清理，panic 清理后继续传播 |
-| 资源关闭 | 最后由 DI 逆序释放普通 `io.Closer` | 应用已接管的组件只走 `Stop`，避免重复关闭 |
+| 资源关闭 | 最后由 DI 逆序释放普通 `io.Closer` | 已初始化的组件只走 `Stop`，避免重复关闭 |
 
 ## 失败时谁负责清理
 
 - 构建失败由 DI 回收之前构造的对象。构造器自行清理自己的半成品。
-- `Init` 失败由当前组件清理半成品。只要 `Init` 成功，应用就负责调用 `Stop`，包括当前组件的 `Start` 失败或启动被取消的情况。
+- 尚未调用 `Init` 的组件若实现了 `io.Closer`，应用会调用 `Close` 释放构造时取得的资源。`Init` 失败由当前组件清理半成品。只要 `Init` 成功，应用就负责调用 `Stop`，包括当前组件的 `Start` 失败或启动被取消的情况。
+- 需要立即拒绝新请求的共享组件可实现 `app.Sealer`。应用在任何等待之前调用 `Seal()`，它应并发安全、幂等且不阻塞。耗时的等待放在 `Quiesce(ctx)`。
 - 实现 `app.Quiescer` 的共享组件在关闭依赖前等待在途任务。其 `Quiesce(ctx)` 超时或失败会保留作用域，重试 `Stop` 或 `StopService` 时再次调用，组件应保证幂等。[ActorRuntime](../actor/README.md#请求分发) 使用此机制保护仍在执行的 Actor。
-- 启动回滚跳过 `Quiesce` 和 `Drain`。常规排空和清理过程中遇到错误或钩子 panic 会继续处理其他组件，最终合并错误。
+- 启动回滚也执行 `Seal` 和 `Quiesce`，跳过业务 `Drain`。等待超时后可以用新上下文重试 `Stop`。进入 `Drain` 和 `Stop` 阶段后，遇到错误或钩子 panic 会继续处理其他组件，最终合并错误。
 - `Stop` 在启动期间会请求取消启动。若等待在途注入或回调超时，组件和依赖仍保留，使用新的上下文再次停止即可。
 - 节点永久失去租约时，应用自动停服。若等待在途回调超时，`Run` 返回的错误同时包含失权原因和 `context.DeadlineExceeded`，回调结束后可再次调用 `Stop`。
 

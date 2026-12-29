@@ -66,6 +66,25 @@ type testDirectory struct {
 func (d *testDirectory) PublishServices(context.Context, []string) error { return nil }
 func (d *testDirectory) Lost() <-chan error                              { return d.lost }
 
+func TestLeaseLostBeforeReady(t *testing.T) {
+	node := di.NewNode()
+	lost := make(chan error, 1)
+	cause := errors.New("发布期间失去租约")
+	lost <- cause
+	register(t, node, di.SingleProvide(factory[*testDirectory](func() (*testDirectory, error) {
+		return &testDirectory{probe: &probe{}, lost: lost}, nil
+	})))
+	a := app.New(node)
+	if err := a.Start(context.Background()); !errors.Is(err, cause) {
+		t.Fatal(err)
+	}
+	select {
+	case <-a.Ready():
+		t.Fatal("已失权的节点不应开启消费")
+	default:
+	}
+}
+
 type testEntrance struct {
 	*probe // 记录启动和回滚顺序。
 }
@@ -112,12 +131,64 @@ func TestDuplicateDirectoryRejectedBeforeInit(t *testing.T) {
 	}
 }
 
+type guardedEntrance struct {
+	*probe                // 记录组件的启停。
+	sealed  bool          // 入口是否已停止接收请求。
+	release chan struct{} // 模拟尚未退出的业务处理。
+}
+
+func (g *guardedEntrance) Seal() { g.sealed = true }
+
+func (g *guardedEntrance) Quiesce(ctx context.Context) error {
+	if !g.sealed {
+		return errors.New("入口尚未封闭")
+	}
+	select {
+	case <-g.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestRollbackQuiesceRetry(t *testing.T) {
+	node := di.NewNode()
+	var events []string
+	g := &guardedEntrance{probe: &probe{name: "gate", events: &events}, release: make(chan struct{})}
+	failure := errors.New("监听失败")
+	register(t, node,
+		di.SingleProvide(factory[*guardedEntrance](func() (*guardedEntrance, error) { return g, nil })),
+		di.SingleProvide(factory[*testEntrance](func() (*testEntrance, error) {
+			return &testEntrance{&probe{hook: func(_ context.Context, op string) error {
+				if op == "open" {
+					return failure
+				}
+				return nil
+			}}}, nil
+		})),
+	)
+	a := app.New(node)
+	a.StopTimeout = 30 * time.Millisecond
+	if err := a.Start(context.Background()); !errors.Is(err, failure) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("启动错误和等待超时应同时保留: %v", err)
+	}
+	checkEvents(t, events, "gate.init", "gate.start")
+	close(g.release)
+	if err := a.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	checkEvents(t, events, "gate.init", "gate.start", "gate.stop")
+}
+
 func TestRunReturnsOnLeaseLossDuringUse(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	node := di.NewNode()
 	d := &testDirectory{probe: &probe{}, lost: make(chan error, 1)}
+	g := &guardedEntrance{probe: &probe{}, release: make(chan struct{})}
+	close(g.release)
 	register(t, node,
+		di.SingleProvide(factory[*guardedEntrance](func() (*guardedEntrance, error) { return g, nil })),
 		di.SingleProvide(factory[*testDirectory](func() (*testDirectory, error) { return d, nil })),
 		di.TransientProvide(factory[*probe](func() (*probe, error) { return &probe{}, nil })),
 	)
@@ -138,6 +209,9 @@ func TestRunReturnsOnLeaseLossDuringUse(t *testing.T) {
 		d.lost <- lost
 		select {
 		case err := <-done:
+			if !g.sealed || a.IsReady() {
+				t.Error("失权后等待 DI 时入口仍然开放")
+			}
 			if !errors.Is(err, lost) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("停服原因不完整 %v", err)
 			}
@@ -276,6 +350,27 @@ type managedConnection struct {
 }
 
 func (c *managedConnection) Close() error { return c.record(context.Background(), "close") }
+
+func TestRollbackOnlyClosesUninitializedComponents(t *testing.T) {
+	var events []string
+	node := di.NewNode()
+	failure := errors.New("初始化失败")
+	register(t, node, di.SingleProvide(factory[*managedConnection](func() (*managedConnection, error) {
+		return &managedConnection{&probe{name: "first", events: &events, hook: func(_ context.Context, phase string) error {
+			if phase == "init" {
+				return failure
+			}
+			return nil
+		}}}, nil
+	})))
+	register(t, node.Service("later"), di.ScopeProvide(factory[*managedConnection](func() (*managedConnection, error) {
+		return &managedConnection{&probe{name: "later", events: &events}}, nil
+	})))
+	if err := app.New(node).Start(context.Background()); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	checkEvents(t, events, "first.init", "later.close")
+}
 
 func TestRollbackClosesOnlyOwnedResources(t *testing.T) {
 	var events []string

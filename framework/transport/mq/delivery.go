@@ -17,11 +17,18 @@ import (
 )
 
 // process 在 NATS 的订阅回调内同步执行。只允许拿到原始消息的消费者确认。
-func (c *client) process(route actor.EventRoute, data []byte, headers nats.Header, msg jetstream.Msg) {
+func (c *client) process(serviceDone <-chan struct{}, route actor.EventRoute, data []byte, headers nats.Header, msg jetstream.Msg) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return
+	}
+	// 单独停服时，订阅解绑前仍可能收到已在途的回调。
+	select {
+	case <-serviceDone:
+		c.mu.Unlock()
+		return
+	default:
 	}
 	c.wg.Add(1)
 	c.mu.Unlock()
@@ -34,7 +41,16 @@ func (c *client) process(route actor.EventRoute, data []byte, headers nats.Heade
 		parent = c.tracer.Propagator().Extract(parent, tracing.Carrier(headers))
 		parent, span = tracing.StartTransport(parent, c.tracer, "mq.consume ", route.Type.Name, trace.SpanKindConsumer)
 	}
-	err := c.deliver(parent, route, data)
+	ctx, cancel := context.WithTimeout(parent, c.cfg.Timeout)
+	var stop func()
+	if msg != nil {
+		stop = extendAck(ctx, msg, c.cfg.Timeout)
+	}
+	err := c.deliver(ctx, route, data)
+	if stop != nil {
+		stop()
+	}
+	cancel()
 	if span != nil {
 		tracing.Finish(span, err)
 	}
@@ -70,14 +86,47 @@ func (c *client) process(route actor.EventRoute, data []byte, headers nats.Heade
 		}
 		c.dead.Add(1)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if ackErr := msg.DoubleAck(ctx); ackErr != nil {
+	ackCtx, finish := context.WithTimeout(context.Background(), 2*time.Second)
+	defer finish()
+	if ackErr := msg.DoubleAck(ackCtx); ackErr != nil {
 		slog.Warn("MQ 确认结果未知", "error", ackErr)
 	}
 }
 
-func (c *client) deliver(parent context.Context, route actor.EventRoute, data []byte) (err error) {
+// AckWait 是业务时限的两倍。复用业务截止信号，只为超时仍未返回的处理启动续期。
+// 最多额外续期三次，避免挂起的处理永久占用消息。最终确认前必须等续期退出。
+func extendAck(ctx context.Context, msg jetstream.Msg, interval time.Duration) func() {
+	stop, done := make(chan struct{}), make(chan struct{})
+	prevent := context.AfterFunc(ctx, func() {
+		defer close(done)
+		if ctx.Err() != context.DeadlineExceeded {
+			return
+		}
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		for i := 0; i < 3; i++ {
+			if i != 0 {
+				select {
+				case <-stop:
+					return
+				case <-tick.C:
+				}
+			}
+			if err := msg.InProgress(); err != nil {
+				slog.Warn("MQ 消费确认续期失败", "error", err)
+				return
+			}
+		}
+	})
+	return func() {
+		if !prevent() {
+			close(stop)
+			<-done
+		}
+	}
+}
+
+func (c *client) deliver(ctx context.Context, route actor.EventRoute, data []byte) (err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			err = fmt.Errorf("%w: %v", actor.ErrPanic, v)
@@ -93,8 +142,6 @@ func (c *client) deliver(parent context.Context, route actor.EventRoute, data []
 	if err = m.Validate(route.Type); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(parent, c.cfg.Timeout)
-	defer cancel()
 	if route.Type.Scope == event.TargetedScope {
 		return c.gateway(ctx, route, m)
 	}
