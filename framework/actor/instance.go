@@ -11,6 +11,9 @@ import (
 
 // table 按执行组类型管理实例，注册时选择分片表或固定实例池。
 type table struct {
+	globals    []EventRoute                     // 供本机 MQ 订阅的公共服务事件。
+	handlers   map[remoteKey]decoder            // 按成员与名称定位网络事件处理器。
+	events     eventTable                       // 按成员声明顺序装配的本地事件订阅表。
 	Definition                                  // 不可变注册信息。
 	service    *serviceRuntime                  // 所属服务。
 	factories  []creator                        // 启动时按成员顺序装配的强类型工厂。

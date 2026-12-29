@@ -4,7 +4,7 @@
 
 | 决策 | 为什么重要 |
 | --- | --- |
-| 一个 `mote` 程序支持单点和 Kubernetes | 启动参数选择服务组合。单点走本地调用，集群跨节点走 RPC 和 MQ，业务代码共用。 |
+| 一个 `mote` 程序支持单点和 Kubernetes | 启动参数选择服务组合。单点同步调用走本地，集群跨节点用 RPC。[全局和定向事件](../../framework/transport/mq/README.md)在两种模式下都走 NATS。 |
 | [Service 登记，ActorRuntime 管理实例](actor-factory.md) | 一个服务可登记多个 Actor 类型。每张地图独立维护状态，匹配队列等有独立状态的业务按需增加管理型 Actor。 |
 | [为什么分开声明和启动服务？](../../framework/actor/README.md#逻辑路由与本地工厂) | Gateway 需要知道 Player 和 Bag 属于哪个服务。所有节点读取同一份 Go 声明，只有启用服务的节点装配工厂，Proto 无需重复定义路由。 |
 | [任意 Gateway 接入，按玩家串行投递](deployment.md#登录与离线处理) | 集群用 Redis 协调在线归属。Gateway 持有玩家唯一业务邮箱，Player Pod 可替换，角色状态以 MongoDB 的提交结果为准。 |

@@ -34,6 +34,51 @@ type bag struct {
 
 var _ pb.BagHandler = (*bag)(nil)
 
+type itemGranted struct {
+	actor.LocalEvent // 仅在同一执行组内通知背包。
+}
+
+func (b *bag) onGrant(actor.Context, itemGranted) error {
+	b.remaining++
+	return nil
+}
+
+func TestGeneratedEventFactory(t *testing.T) {
+	member := pb.BagFactory(func(context.Context, int64, *struct{}) (*bag, error) {
+		return &bag{}, nil
+	}, actor.On((*bag).onGrant))
+	node := di.NewNode()
+	scope := node.Service("gateway")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(node.Add(di.Single[*actor.Runtime]()))
+	check(scope.Add(di.ScopeProvide(actor.LimitSection("limits"))))
+	check(actor.Register(scope, actor.Definition{Role: actor.Gateway, Members: []actor.Member{
+		actor.Factory("Session", func(context.Context, int64, *struct{}) (*struct{}, error) { return &struct{}{}, nil }),
+		member,
+	}}))
+	a := app.New(node)
+	ctx := context.Background()
+	check(a.Start(ctx))
+	defer func() { check(a.Stop(ctx)) }()
+	r, err := di.Resolve[*actor.Runtime](node)
+	check(err)
+	check(r.Run(ctx, actor.Request{Self: session, Origin: session, RequestID: 123}, func(_ any, c actor.Context) error {
+		if err := actor.Publish(c, itemGranted{}); err != nil {
+			return err
+		}
+		res, err := pb.NewBagRef(session.ID).ConsumeItem(c, &pb.ConsumeRequest{})
+		if err != nil || res.Remaining != 1 {
+			return errors.New("生成工厂没有将事件投递到同组背包")
+		}
+		return nil
+	}))
+}
+
 func (b *bag) ConsumeItem(c actor.Context, in *pb.ConsumeRequest) (*pb.ConsumeResponse, error) {
 	if c.Self().Kind != pb.BagKind || c.RequestID() != 123 || c.Origin().Kind != "Session" || c.Caller() != c.Origin() {
 		return nil, errors.New("调用身份不匹配")

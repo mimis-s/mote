@@ -29,7 +29,7 @@ func Invoke[T, In, Out any](c Context, target Ref, req router.Request, in In,
 		result, picked, cause := invokeGroup(c, target, req, in, local, remote)
 		route = picked
 		return result, cause
-	})
+	}, false)
 	// 与一元 gRPC 保持一致，错误时不向调用方交付部分结果。
 	if err != nil {
 		var zero Out
@@ -43,7 +43,7 @@ func invokeGroup[T, In, Out any](c Context, target Ref, req router.Request, in I
 	remote func(context.Context, grpc.ClientConnInterface, In) (Out, error),
 ) (out Out, route router.Route, err error) {
 	g := c.exec.group
-	if g == nil || g.service == nil {
+	if g == nil || g.service == nil || c.exec.eventAt != 0 {
 		return out, route, ErrForbidden
 	}
 	r := g.service.runtime

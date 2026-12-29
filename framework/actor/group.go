@@ -29,6 +29,7 @@ type GroupConfig struct {
 
 // ExecutionGroup 只在准入和交接时持锁。permit 非空表示执行权已被占用。
 type ExecutionGroup struct {
+	events    eventTable      // 所属类型共享的只读订阅表。
 	service   *serviceRuntime // 工厂创建时绑定，提供来源服务和节点运行时。
 	preferred *affinityRecord // 当前会话上次成功命中的目标。只在持有组执行权时读写。
 	key       Ref             // 组身份，不依赖节点地址。
@@ -108,7 +109,7 @@ func (g *ExecutionGroup) Call(c Context, target Ref, handle func(Context) error)
 	if handle == nil || !target.Valid() {
 		return ErrInvalidRequest
 	}
-	if e.group == nil {
+	if e.group == nil || e.eventAt != 0 {
 		return ErrForbidden
 	}
 	if err := c.Err(); err != nil {

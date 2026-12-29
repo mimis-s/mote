@@ -11,6 +11,7 @@ import (
 
 	"github.com/mimis-s/mote/framework/app"
 	"github.com/mimis-s/mote/framework/di"
+	"github.com/mimis-s/mote/framework/event"
 	"github.com/mimis-s/mote/framework/router"
 )
 
@@ -36,6 +37,7 @@ type Definition struct {
 type creator func(context.Context, int64) (any, error)
 
 type Member struct {
+	events   []eventBinding                       // 装配时并入执行组类型的只读订阅表。
 	kind     string                               // 对应的 Protobuf 服务全名。
 	grpc     grpcBinding                          // 生成工厂附带的服务端绑定，本地成员留空。
 	key      reflect.Type                         // 启动期合并同类型的依赖声明。
@@ -55,11 +57,15 @@ func (assemble[D]) Constructor(d D) (*dependencies[D], error) {
 
 // Factory 通过 DI 的结构体字段注入装配 D。Keyed 传入业务编号，Spread 传入从 1 开始的内部槽号。
 // 成功创建的实例如果实现 io.Closer，将在卸载时自动关闭。失败的构造函数自行清理未交付的资源。
-func Factory[T, D any](kind string, create func(context.Context, int64, *D) (*T, error)) Member {
+func Factory[T, D any](kind string, create func(context.Context, int64, *D) (*T, error), subscriptions ...Subscription[T]) Member {
 	if create == nil {
 		return Member{}
 	}
-	return Member{kind: kind, key: reflect.TypeFor[D](), provider: di.Provide(assemble[D]{}),
+	events := make([]eventBinding, len(subscriptions))
+	for i, sub := range subscriptions {
+		events[i] = sub.binding
+	}
+	return Member{kind: kind, events: events, key: reflect.TypeFor[D](), provider: di.Provide(assemble[D]{}),
 		bind: func(scope *di.Container) (creator, error) {
 			deps, err := di.Resolve[*dependencies[D]](scope)
 			if err != nil {
@@ -79,6 +85,7 @@ func Factory[T, D any](kind string, create func(context.Context, int64, *D) (*T,
 }
 
 type routeDeclaration struct {
+	events []EventRoute  // 不含实例和处理函数的消息路由。
 	policy router.Policy // 同一服务所有成员的默认选址策略。
 	kinds  []string      // 只保留类型名，未启用的服务无需持有工厂。
 }
@@ -101,6 +108,23 @@ func Declare(policy router.Policy, defs ...Definition) (app.Declaration, error) 
 		for _, m := range d.Members {
 			if m.bind == nil || !(Ref{Kind: m.kind, ID: 1}).Valid() {
 				return app.Declaration{}, fmt.Errorf("actor: invalid member %q: %w", m.kind, ErrInvalidRequest)
+			}
+			if err := m.validateEvents(); err != nil {
+				return app.Declaration{}, err
+			}
+			for _, b := range m.events {
+				if b.decode == nil {
+					continue
+				}
+				if (b.remote.Scope == event.TargetedScope && d.Role != Player) || (b.remote.Scope == event.GlobalScope && d.Role != Public) {
+					return app.Declaration{}, fmt.Errorf("actor: event %s cannot bind to %s: %w", b.remote.Name, m.kind, ErrForbidden)
+				}
+				for _, prev := range meta.events {
+					if prev.Type.Name == b.remote.Name {
+						return app.Declaration{}, fmt.Errorf("actor: ambiguous event %s: %w", b.remote.Name, ErrInvalidRequest)
+					}
+				}
+				meta.events = append(meta.events, EventRoute{Kind: m.kind, Type: b.remote})
 			}
 			meta.kinds = append(meta.kinds, m.kind)
 		}
@@ -142,8 +166,8 @@ type registration struct {
 	defs  []Definition  // 当前服务的执行组声明。
 }
 
-func (reg registration) Constructor(r *Runtime, l *Limiter) (*serviceRuntime, error) {
-	s := &serviceRuntime{runtime: r, name: reg.scope.Name(), scope: reg.scope, limiter: l, done: make(chan struct{})}
+func (reg registration) Constructor(r *Runtime, l *Limiter, pub di.Optional[event.Publisher]) (*serviceRuntime, error) {
+	s := &serviceRuntime{publisher: pub.Value, runtime: r, name: reg.scope.Name(), scope: reg.scope, limiter: l, done: make(chan struct{})}
 	s.gate.Lock() // 服务预热完成前拒绝请求。
 	for _, d := range reg.defs {
 		// 启动时会清空已装配的工厂，不能改写可被其他节点复用的原始声明。
@@ -163,6 +187,26 @@ func (reg registration) Constructor(r *Runtime, l *Limiter) (*serviceRuntime, er
 				return nil, fmt.Errorf("actor: duplicate kind %s", m.kind)
 			}
 			r.kinds[m.kind] = t
+			for _, b := range m.events {
+				if b.decode != nil {
+					route := EventRoute{Service: s.name, Kind: m.kind, Type: b.remote}
+					if err := r.registerEvents(s.name, []EventRoute{route}); err != nil {
+						return nil, err
+					}
+					if t.handlers == nil {
+						t.handlers = make(map[remoteKey]decoder)
+					}
+					t.handlers[remoteKey{m.kind, b.remote.Name}] = b.decode
+					if b.remote.Scope == event.GlobalScope {
+						t.globals = append(t.globals, route)
+					}
+					continue
+				}
+				if t.events == nil {
+					t.events = make(eventTable)
+				}
+				t.events[b.event] = append(t.events[b.event], subscriber{kind: m.kind, method: b.method})
+			}
 			if m.grpc != nil {
 				r.bindings = append(r.bindings, m.grpc)
 			}
@@ -218,6 +262,7 @@ func (t *table) build(ctx context.Context, id int64) (g *ExecutionGroup, err err
 		}
 	}()
 	group.service = t.service
+	group.events = t.events
 	if t.Strategy == Keyed {
 		group.members = make(map[Ref]any, len(t.Members))
 	}

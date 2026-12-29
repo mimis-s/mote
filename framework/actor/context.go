@@ -121,6 +121,7 @@ type execution struct {
 	base     int             // 上游尚未退出的帧数，跨组共用深度预算。
 	frames   [MaxDepth]frame // 兄弟调用复用同一槽位。
 	depth    int             // 当前活跃路径的长度，包含根帧。
+	eventAt  int             // 最外层订阅者的深度，非零时整条子调用链只能在组内执行。
 }
 
 var executions = sync.Pool{New: func() any { return new(execution) }}
@@ -134,7 +135,7 @@ func begin(parent context.Context, req *Request, group *ExecutionGroup, previous
 	if previous != nil {
 		e.base = previous.base + previous.depth
 	}
-	return e.push(parent, req.Self, req.CallID)
+	return e.push(parent, req.Self, req.CallID, false)
 }
 
 func (c Context) finish() bool {
@@ -200,12 +201,15 @@ func (e *execution) caller() Ref {
 	return e.frames[e.depth-2].self
 }
 
-func (e *execution) push(parent context.Context, target Ref, callID int64) Context {
+func (e *execution) push(parent context.Context, target Ref, callID int64, event bool) Context {
 	if e.sequence == lastToken {
 		return Context{}
 	}
 	e.frames[e.depth] = frame{self: target, callID: callID}
 	e.depth++
+	if event && e.eventAt == 0 {
+		e.eventAt = e.depth
+	}
 	e.sequence++
 	child := Context{parent: parent, exec: e, token: e.sequence}
 	// 异常退出的父调用可能已经隔离该环境，不能再次激活。
@@ -222,6 +226,9 @@ func (c Context) pop(previous uint64) bool {
 		return false
 	}
 	e := c.exec
+	if e.depth == e.eventAt {
+		e.eventAt = 0
+	}
 	e.depth--
 	e.frames[e.depth] = frame{}
 	return e.active.CompareAndSwap(busy, previous)

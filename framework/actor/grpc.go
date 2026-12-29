@@ -19,13 +19,14 @@ import (
 // GRPCFactory 供生成代码使用。服务全名和适配器都来自同一份 gRPC 描述。
 func GRPCFactory[T, D, S any](create func(context.Context, int64, *D) (*T, error), desc *grpc.ServiceDesc,
 	adapter func(*Runtime, func(context.Context) Role) S,
+	subscriptions ...Subscription[T],
 ) Member {
 	// gRPC 遇到类型不匹配会直接退出进程，在装配阶段先校验。
 	if desc == nil || adapter == nil || reflect.TypeFor[S]().Kind() != reflect.Interface || reflect.TypeOf(desc.HandlerType) != reflect.TypeFor[*S]() {
 		return Member{}
 	}
 	service := *desc
-	m := Factory(service.ServiceName, create)
+	m := Factory(service.ServiceName, create, subscriptions...)
 	m.grpc = func(server *grpc.Server, r *Runtime, role func(context.Context) Role) {
 		server.RegisterService(&service, adapter(r, role))
 	}

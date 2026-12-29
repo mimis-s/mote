@@ -2,7 +2,7 @@
 
 `Runtime` 管理服务内的 Actor 实例。`ExecutionGroup` 保证组内串行执行，`Mailbox` 负责排队，`Limiter` 限制整个服务的并发与积压。
 
-[注册与激活](#注册与激活) · [请求分发](#请求分发) · [组内调用](#组内调用) · [执行组与邮箱](#executiongroup-与-mailbox-调度设计) · [服务额度](#服务额度与热更新) · [源码导航](#源码导航) · [压测结果](docs/benchmarks.md)
+[注册与激活](#注册与激活) · [请求分发](#请求分发) · [组内调用](#组内调用) · [本地事件](#同组本地事件) · [执行组与邮箱](#executiongroup-与-mailbox-调度设计) · [服务额度](#服务额度与热更新) · [源码导航](#源码导航) · [压测结果](docs/benchmarks.md)
 
 ## ActorRuntime 节点架构
 
@@ -213,6 +213,41 @@ err := actor.Run(context.Background(), req, func(ctx actor.Context) error {
 - `Self()` 为当前 Actor，`Caller()` 为直接调用者。根帧省略 Caller 时默认使用 Origin。整棵树共享 `Origin()` 和 `RequestID()`。
 - 入口省略 RequestID 时自动发号。`CallID()` 首次读取时调用 [UID](../uid/README.md) 并缓存成功结果。同一帧的上下文副本共享编号，出栈后清空。重试可传入原 CallID。未启动 UID 时自动发号会返回 `uid.ErrNotReady`。
 
+## 同组本地事件
+
+`actor.On` 也支持 [全局和玩家定向事件](../transport/mq/README.md)。这两类事件由 NATS 传递，单点和集群共用相同的 JSON 信封。
+
+一个调用方需要通知多个同组 Actor 时，使用 `actor.On` 和 `actor.Publish`。调用方需要返回值时，继续使用 `actor.Call` 或生成引用。
+
+```go
+// 事件按值传递，切片、映射和指针引用的数据应视为只读。
+type ItemAdded struct {
+    actor.LocalEvent       // 本地事件标记。
+    ItemID           int64 // 道具编号。
+    Count            int64 // 增加数量。
+}
+
+func (a *TaskActor) OnItemAdded(ctx actor.Context, e ItemAdded) error {
+    a.Progress += e.Count
+    return nil
+}
+
+// 在同一个 actor.Definition 的 Members 中按顺序注册。
+members := []actor.Member{
+    pb.BagFactory(newBag),
+    actor.Factory("game.Task", newTask, actor.On((*TaskActor).OnItemAdded)),
+}
+
+// 在 BagActor 的业务方法中同步发布，调用方应处理返回的错误。
+return actor.Publish(ctx, ItemAdded{ItemID: 10001, Count: 10})
+```
+
+- **注册**　方法表达式推导订阅者和事件类型。生成的工厂也可直接传入 `actor.On(...)`，已有项目使用新版 `protoc-gen-mote` 重新生成即可，协议无需改动。重复订阅同一事件、空方法和指针事件会在声明时被拒绝。
+- **分发**　同一组类型的所有实例共享一张只读订阅表。发布者按 `Members` 顺序同步调用本组实例，不进邮箱。嵌套事件先执行完再继续外层分发。无人订阅返回 `nil`，首个错误终止后续分发，已执行的业务变更不会自动回滚。
+- **调用边界**　订阅者的 `Caller()` 是发布者，沿用请求身份和 16 层深度预算。订阅者及其子调用只能访问本组。回调仍在栈中的发布者会返回 `ErrReentrant`。若任务需要背包总量，可在事件中携带变更后的数值，或由上层在背包方法返回后发布。
+
+[同步分发实现](event.go) · [生成工厂示例](../../cmd/protoc-gen-mote/invoke_test.go) · [与直接调用的性能对比](docs/benchmarks.md#本地事件与直接调用)
+
 ## 执行权与重入
 
 ```text
@@ -235,7 +270,7 @@ Player                  帧 0   令牌 101
 
 [查看 SVG 原图](docs/execution-group.svg) · [组内调用规则](../../docs/server/architecture.md#调用与执行规则) · [玩家事件投递](../../docs/server/deployment.md#玩家事件投递)
 
-已实现图中的**本地执行与准入规则**。蓝色箭头表示请求路径，橙色虚线表示玩家事件回到网关的设计。实际网络网关和 MQ 仍在[设计中](../../docs/server/deployment.md#actor-同步调用)。
+已实现图中的**本地执行与准入规则**。蓝色箭头表示请求路径，橙色虚线表示玩家事件回到网关的设计。[MQ 投递](../transport/mq/README.md)已接入，网络网关和集群会话归属见[投递设计](../../docs/server/deployment.md#玩家事件投递)。
 
 | 路径 | 如何执行 | 繁忙时 |
 | --- | --- | --- |
@@ -300,6 +335,7 @@ guild_limits:
 | 要了解的行为 | 实现 | 测试 |
 | --- | --- | --- |
 | 引用、请求、错误和组内调用 | [actor.go](actor.go) | [actor_test.go](actor_test.go) |
+| 本地事件订阅与同步发布 | [event.go](event.go) | [event_test.go](event_test.go) |
 | 调用身份、帧复用与重入保护 | [context.go](context.go) | [上下文](actor_test.go) · [令牌与复用](runtime_test.go) |
 | 服务注册、泛型工厂与启停 | [factory.go](factory.go) · [runtime.go](runtime.go) | [runtime_test.go](runtime_test.go) |
 | Keyed 激活与回收、Spread 选槽与补建 | [instance.go](instance.go) | [instance_test.go](instance_test.go) |

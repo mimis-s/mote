@@ -2,7 +2,7 @@
 
 [服务端设计](server/architecture.md) · [客户端设计](client/architecture.md) · [比赛回放](server/replay.md)
 
-从第一版开始使用 **Protobuf 二进制**。HTTP 业务请求和响应使用 `application/protobuf`，GET 参数放在路径或查询串。WebSocket 每条二进制消息承载一个信封。内部 RPC、MQ 和回放分块也使用 Protobuf，内部协议不发布到浏览器。
+从第一版开始使用 **Protobuf 二进制**。HTTP 业务请求和响应使用 `application/protobuf`，GET 参数放在路径或查询串。WebSocket 每条二进制消息承载一个信封。内部 RPC 和回放分块使用 Protobuf。MQ 事件统一由 Go 结构体定义并使用 JSON，参见 [MQ 接入](../framework/transport/mq/README.md)。内部协议不发布到浏览器。
 
 ## 1. 文件与生成
 
@@ -19,8 +19,7 @@ proto/
     ├── actor.proto      # Actor 调用元数据
     ├── bag.proto        # BagActor 服务与请求、响应
     ├── guild.proto      # GuildActor 服务与请求、响应
-    ├── push.proto       # 面向网关的流式推送
-    └── events.proto     # 可靠事件 ID、业务键与载荷
+    └── push.proto       # 面向网关的流式推送
 ```
 
 已实现 [actor.proto](../proto/mote/cluster/v1/actor.proto) 和 [push.proto](../proto/mote/cluster/v1/push.proto)。框架自用的 Go 协议生成到 `framework/transport/rpc/wire/`，见[生成命令](../framework/transport/rpc/README.md#观测与验证)。
@@ -54,7 +53,7 @@ go test ./cmd/protoc-gen-mote
 ```
 
 - 三个插件在同一 Go 包生成 `*.pb.go`、`*_grpc.pb.go` 和 [`*_mote.pb.go`](../cmd/protoc-gen-mote/testdata/bagpb/bag_mote.pb.go)。业务协议调整 `-I`、输入文件和 `go_package`。也可以给三个插件统一指定 `paths=source_relative`，此时去掉 `module`。
-- 只把 Actor 文件传给带 `--mote_out` 的命令。文件内所有服务都按 Actor 处理，只支持一元 RPC。导入的协议和纯消息文件不会额外生成 Actor 代码。推送、公共协议和 MQ 事件另行生成。
+- 只把 Actor 文件传给带 `--mote_out` 的命令。文件内所有服务都按 Actor 处理，只支持一元 RPC。导入的协议和纯消息文件不会额外生成 Actor 代码。推送、公共协议另行生成。MQ 事件无需生成代码。
 - `BagActor` 和 `Bag` 都会生成 `BagRef`，两者不能在同一 Go 包共用这个名字。引用保留 `Ref`、`TypedRef`。原始服务全名和 gRPC 路径保持不变。
 - 每个 RPC 只生成一个业务调用方法，调用方不传节点，也不接收路由结果。服务名和实例策略在 Go 中声明，[节点选路](../framework/actor/README.md#请求分发)可在 `actor.routes` 中按服务调用方向配置，协议无需自定义 Option。
 - 在 `Declare` 中使用 `pb.BagFactory(newBag)`，节点只需配置一次 [actor.RegisterGRPC](../framework/actor/README.md#grpc-服务自动注册)。生成工厂关联业务构造函数和 gRPC 服务描述，未启用的服务只参与选路。

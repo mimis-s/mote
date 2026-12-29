@@ -1,6 +1,6 @@
 # Actor 性能与背压测试
 
-[返回 Actor 使用说明](../README.md) · [Runtime 压测](#runtime-压测) · [MMO 调度与背压压测](#mmo-调度与背压压测) · [同组调用压测](#同组调用压测)
+[返回 Actor 使用说明](../README.md) · [Runtime 压测](#runtime-压测) · [MMO 调度与背压压测](#mmo-调度与背压压测) · [同组调用压测](#同组调用压测) · [本地事件](#本地事件与直接调用)
 
 下列数据来自各功能实现时的本机测试。各节使用不同的调用路径和负载，复现命令均在仓库根目录执行。
 
@@ -54,6 +54,28 @@ go test ./framework/actor -run '^$' -bench '^BenchmarkRuntime$' -benchmem -bench
 go test ./framework/actor -run '^$' -bench '^BenchmarkMMO$' -benchmem -benchtime=1s -count=3
 go test ./framework/actor -run '^TestMMOMixed$' -count=5 -v
 go test ./framework/actor -run '^TestMMOBackpressure$' -count=3 -v
+```
+
+## 本地事件与直接调用
+
+[对照用例](../event_test.go)在已激活的 Player 组内传递同一个含两个 `int64` 的道具事件。两条路径均调用相同的计数方法，并在计时结束后核对每位接收者的结果。Windows amd64、i7-11700、Go 1.26.1，每项 5 轮，每轮目标 1 秒，取中位数。
+
+| 同一根请求内的操作（单协程） | 直接调用 | 同步发布 | 额外耗时 | 两条路径的分配 |
+|---|---:|---:|---:|---:|
+| 无订阅者 | — | 22.31 ns | — | 0 B/op，0 allocs/op |
+| 1 个接收者 | 64.97 ns | 105.8 ns | 40.83 ns | 0 B/op，0 allocs/op |
+| 4 个接收者 | 233.3 ns | 281.4 ns | 48.1 ns | 0 B/op，0 allocs/op |
+
+直接调用对每位接收者执行一次 `actor.Call`，同步发布执行一次 `actor.Publish`。表中耗时覆盖完整的一轮通知。单订阅者发布的 5 轮结果为 87.70 至 139.4 ns，短调用对机器负载较敏感。
+
+**16 个玩家并发**　每个工作协程使用独立玩家组，所有组共享订阅表。每轮进入一次执行组并通知 4 个成员，含准入和退出。直接调用约 **832 万轮/秒**（120.2 ns/op），同步发布约 **800 万轮/秒**（125.0 ns/op）。两者均为 0 B/op、0 allocs/op。并行耗时是总吞吐量折算值，单个请求的响应时间需单独测量。
+
+**累计分配**　单独运行分配测试，预热后停用测试 Runtime 的后台维护，保留已激活的执行组。通过 `runtime.MemStats` 对比 3 轮，每条路径每轮完成 10 万次通知、40 万次处理，累计均为 **0 次、0 字节**。结论限于已激活实例的同步分发，未包含启动装配、业务自行分配、数据库和 RPC。
+
+```powershell
+go test ./framework/actor -run '^$' -bench '^BenchmarkLocalEvent$' -cpu=1 -benchmem -benchtime=1s -count=5
+go test ./framework/actor -run '^$' -bench '^BenchmarkParallelLocalEvent$' -cpu=16 -benchmem -benchtime=1s -count=5
+go test ./framework/actor -run '^TestLocalEventAllocations$' -cpu=1 -count=3 -v
 ```
 
 ## 同组调用压测

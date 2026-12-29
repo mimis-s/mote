@@ -114,8 +114,8 @@ func service(g *protogen.GeneratedFile, s *protogen.Service, base string) {
 	g.P("}")
 	g.P()
 	g.P("// ", base, "Factory 将实例构造函数和 gRPC 适配器登记为同一个执行组成员。")
-	g.P("func ", base, "Factory[T, D any, P interface { *T; ", handler, " }](create func(", contextPkg.Ident("Context"), ", int64, *D) (*T, error)) ", actorPkg.Ident("Member"), " {")
-	g.P("return ", actorPkg.Ident("GRPCFactory"), "(create, &", s.GoName, "_ServiceDesc, New", base, "ActorServer)")
+	g.P("func ", base, "Factory[T, D any, P interface { *T; ", handler, " }](create func(", contextPkg.Ident("Context"), ", int64, *D) (*T, error), subscriptions ...", actorPkg.Ident("Subscription"), "[T]) ", actorPkg.Ident("Member"), " {")
+	g.P("return ", actorPkg.Ident("GRPCFactory"), "(create, &", s.GoName, "_ServiceDesc, New", base, "ActorServer, subscriptions...)")
 	g.P("}")
 	for _, m := range s.Methods {
 		method(g, m, base)

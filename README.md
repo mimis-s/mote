@@ -1,6 +1,6 @@
 # Mote
 
-Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号、服务发现、节点选路、gRPC 传输、Actor 实例管理、执行组与邮箱调度。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。MongoDB、网关、MQ 和 Phaser 客户端仍在设计中。
+Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号、服务发现、节点选路、gRPC 传输、Actor 实例管理、执行组与邮箱调度。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。本地事件、Core NATS 和 JetStream 已接入。MongoDB、完整网关和 Phaser 客户端仍在设计中。
 
 ## 服务端分层架构
 
@@ -52,6 +52,7 @@ sequenceDiagram
 | 如何生成业务 ID、划分机器编号范围 | [UID 单点接入与集群授权](framework/uid/README.md) |
 | 如何发布节点、查询服务和管理 MachineID 租约 | [Registry 接入与架构图](framework/registry/README.md) · [三种后端压测](framework/registry/README.md#三种后端压测) |
 | 如何复用 Player 节点、均衡活动请求和指定地图节点 | [Router 三种策略与接入](framework/router/README.md) · [选址压测](framework/router/README.md#选址压测) |
+| 如何注册本地、全局和玩家定向事件 | [同组事件](framework/actor/README.md#同组本地事件) · [NATS 投递与可靠消费](framework/transport/mq/README.md) |
 | 如何接入 gRPC、判断调用结果和批量推送 | [RPC 接入与熔断](framework/transport/rpc/README.md) · [网关推送](framework/transport/rpc/README.md#网关推送) |
 | 如何注册 Actor、复用玩家执行组和分流公共服务请求 | [ActorRuntime 架构图](framework/actor/docs/actor-runtime.svg) · [注册与激活](framework/actor/README.md#注册与激活) · [Runtime 压测](framework/actor/docs/benchmarks.md#runtime-压测) |
 | 如何从 Protobuf 生成 Actor 引用和服务端适配器 | [生成命令](docs/protocol.md#生成和验证) · [背包协议](cmd/protoc-gen-mote/testdata/bag.proto) · [调用示例](framework/actor/README.md#请求分发) · [gRPC 自动注册](framework/actor/README.md#grpc-服务自动注册) |
@@ -62,7 +63,7 @@ sequenceDiagram
 
 ## 游戏设计与规划
 
-首版目标是两名玩家从浏览器登录、选区、建角，在同一地图相遇，完成比赛并观看回放。单点模式走本地调用，Kubernetes 集群通过 RPC 和 MQ 通信。
+首版目标是两名玩家从浏览器登录、选区、建角，在同一地图相遇，完成比赛并观看回放。单点同步调用直接在进程内执行，集群跨节点使用 RPC。两种模式的全局和定向事件都通过 NATS 投递。
 
 - **服务端** · [Actor 架构](docs/server/architecture.md) · [Actor 调用](docs/server/deployment.md#actor-同步调用) · [文件规划与验收](docs/server/layout.md) · [节点启停](docs/server/startup.md) · [泛型 Actor 工厂](docs/server/actor-factory.md)
 - **部署与业务** · [单点与集群](docs/server/deployment.md) · [比赛与回放](docs/server/replay.md) · [Protobuf 协议](docs/protocol.md)

@@ -14,7 +14,7 @@ flowchart LR
     S --> A[AccountActor]
     S -->|玩家业务邮箱| P[PlayerActor]
     S <-->|在线归属与玩家锁| Redis[(Redis · 集群)]
-    M -->|玩家事件| E[集群 MQ / 单点本地事件]
+    M -->|玩家事件| E[NATS / JetStream]
     E --> GW
     P --> R[RealmActor]
     R --> W[普通 MapActor]
@@ -74,7 +74,7 @@ Gateway 经玩家邮箱调用 HeroActor，HeroActor 再调用 BagActor 时，背
 
 1. **Player 执行组禁止直接订阅外部 MQ。** Player 可以注册事件处理方法。注册只建立事件类型与处理方法的映射，不创建 MQ 订阅。装配时拒绝向组内 Actor 注入 MQ 消费接口或可订阅的原始客户端。
 2. **所有外部玩家业务事件统一经过 Gateway。** 在线时由 Gateway 投递到玩家邮箱，离线时按[离线处理规则](deployment.md#登录与离线处理)临时认领。单点本地投递和集群 RPC 都要校验调用方身份，拒绝公共服务绕过 Gateway 直接调用玩家事件入口。
-3. **每个玩家执行组可使用独立的 `LocalEventBus`。** 例如 BagActor 发布道具变更，仅同组 TaskActor 等订阅者可收到。事件在当前执行上下文内同步分发，沿用调用栈与重入检查，不访问 MQ、不跨组。Actor 卸载时解除其订阅，执行组销毁时释放总线。
+3. **[本地事件](../../framework/actor/README.md#同组本地事件)只通知同组成员。** 工厂通过 `actor.On` 注册方法，所有同类型执行组共享只读订阅表。BagActor 调用 `actor.Publish` 时按成员声明顺序同步通知当前玩家的订阅者。分发复用组内调用帧和重入检查，订阅者及其子调用不能跨组。实例卸载无须退订。
 
 ## 3. 账号、选区与重连
 

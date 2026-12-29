@@ -39,7 +39,7 @@ func (r *Runtime) Call(c Context, target Ref, handle Handler) error {
 	if err := c.exec.checkTarget(target); err != nil {
 		return err
 	}
-	if c.exec.group == nil {
+	if c.exec.group == nil || c.exec.eventAt != 0 {
 		return ErrForbidden
 	}
 	return r.local(c, target, handle, 0)
@@ -56,7 +56,7 @@ func (r *Runtime) Route(c Context, target Ref, req router.Request, local Handler
 	if r.router == nil || local == nil || remote == nil || !target.Valid() {
 		return router.Route{}, ErrInvalidRequest
 	}
-	if e.group == nil {
+	if e.group == nil || e.eventAt != 0 {
 		return router.Route{}, ErrForbidden
 	}
 	if err := e.checkTarget(target); err != nil {
@@ -197,6 +197,10 @@ func (r *Runtime) dispatch(m message, from Role) error {
 	if from == 0 && t.Role != Gateway || from != 0 && !allowed(from, t.Role) {
 		return ErrForbidden
 	}
+	return t.dispatch(m, from)
+}
+
+func (t *table) dispatch(m message, from Role) error {
 	if !t.service.gate.TryRLock() {
 		return ErrClosed
 	}
@@ -213,7 +217,7 @@ func (r *Runtime) dispatch(m message, from Role) error {
 		}
 	}
 	for _, ref := range stack {
-		if ref.ID == key.ID && r.kinds[ref.Kind] == t {
+		if ref.ID == key.ID && t.service.runtime.kinds[ref.Kind] == t {
 			return ErrReentrant
 		}
 	}

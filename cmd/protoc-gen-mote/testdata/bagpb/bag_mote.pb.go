@@ -46,8 +46,8 @@ func NewBagActorServer(r *actor.Runtime, role func(context.Context) actor.Role) 
 func BagFactory[T, D any, P interface {
 	*T
 	BagHandler
-}](create func(context.Context, int64, *D) (*T, error)) actor.Member {
-	return actor.GRPCFactory(create, &BagActor_ServiceDesc, NewBagActorServer)
+}](create func(context.Context, int64, *D) (*T, error), subscriptions ...actor.Subscription[T]) actor.Member {
+	return actor.GRPCFactory(create, &BagActor_ServiceDesc, NewBagActorServer, subscriptions...)
 }
 
 func (r BagRef) ConsumeItem(c actor.Context, in *ConsumeRequest) (*ConsumeResponse, error) {
