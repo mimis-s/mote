@@ -34,6 +34,52 @@ func (c *playerConfig) Validate() error {
 	return nil
 }
 
+func TestReadStartupConfig(t *testing.T) {
+	path := writeConfig(t, "player:\n  timeout: 1s\nnode:\n  player:\n    timeout: 2s\n  unused: true\n")
+	file, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := config.Read[playerConfig](file, "player")
+	if err != nil || top.Timeout != time.Second {
+		t.Fatal(top, err)
+	}
+	first, err := config.Read[playerConfig](file, "node.player")
+	if err != nil || first.Timeout != 2*time.Second {
+		t.Fatal(first, err)
+	}
+	// 未订阅的启动配置不参与热更新，重新读取时才校验新值。
+	if err := os.WriteFile(path, []byte("node:\n  player:\n    timeout: 0s\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Reload(); err != nil || first.Timeout != 2*time.Second {
+		t.Fatal(first, err)
+	}
+	if _, err := config.Read[playerConfig](file, "node.player"); !errors.Is(err, errTimeout) {
+		t.Fatal(err)
+	}
+}
+
+func TestReadInvalidPath(t *testing.T) {
+	if _, err := config.Read[playerConfig](nil, "node.player"); err == nil {
+		t.Fatal("未加载配置")
+	}
+	for _, data := range []string{
+		"node: invalid", "node: {}", "node: {player: 10}",
+		"node: {player: {typo: 1}}", "node: {player: {}, player: {timeout: 2s}}",
+	} {
+		file, err := config.Load(writeConfig(t, data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"node.player", "node.", "node..player", "", "missing"} {
+			if _, err := config.Read[playerConfig](file, path); err == nil {
+				t.Fatalf("不应接受路径 %q 的配置 %q", path, data)
+			}
+		}
+	}
+}
+
 func TestSectionDefaults(t *testing.T) {
 	s := config.Section[playerConfig]("player")
 	defaults := func() playerConfig { return playerConfig{Timeout: time.Second, Zones: []int{5}} }

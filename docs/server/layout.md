@@ -47,6 +47,7 @@ mote/
 │   │   ├── lease.go                 # 分片分配、续租、代次检查
 │   │   └── drain.go                 # 就绪状态、排空和接管
 │   └── storage/                     # 通用连接管理，不含游戏集合定义
+│       └── redisx/                  # 已实现，Redis 单机、哨兵和集群客户端的 DI 注入与启动检查
 ├── internal/
 │   ├── bootstrap/
 │   │   ├── services.go              # 按部署配置选择 Service 模块

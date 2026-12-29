@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,7 +75,48 @@ type Validator interface {
 // 例如 di.ScopeProvide(config.Section[PlayerConfig]("player"))。
 type Section[T any] string
 
+// Read 按点分隔的路径读取一次当前配置，例如 redis.session。不建立订阅或启动轮询。
+func Read[T any](cfg *Config, path string) (*T, error) {
+	if cfg == nil {
+		return nil, errNotLoaded
+	}
+	cfg.reloadMu.Lock()
+	doc := cfg.current
+	cfg.reloadMu.Unlock()
+	if doc == nil {
+		return nil, errNotLoaded
+	}
+	// 快照发布后只读，解码与业务校验无需持有重载锁。
+	sections := doc.sections
+	for rest := path; ; {
+		key, next, nested := strings.Cut(rest, ".")
+		node, ok := sections[key]
+		if !ok || key == "" {
+			return nil, fmt.Errorf("config: %s: missing section %q", cfg.path, path)
+		}
+		if !nested {
+			return Section[T](path).decodeNode(cfg.path, node, nil)
+		}
+		sections = nil
+		if err := node.Decode(&sections); err != nil {
+			return nil, fmt.Errorf("config: %s: section %q: %w", cfg.path, path, err)
+		}
+		rest = next
+	}
+}
+
 func (s Section[T]) decode(path string, doc *snapshot, defaults func() T) (result *T, err error) {
+	node, ok := doc.sections[string(s)]
+	if !ok && defaults != nil {
+		node, ok = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}, true
+	}
+	if !ok {
+		return nil, fmt.Errorf("config: %s: missing section %q", path, s)
+	}
+	return s.decodeNode(path, node, defaults)
+}
+
+func (s Section[T]) decodeNode(path string, node yaml.Node, defaults func() T) (result *T, err error) {
 	// 自定义反序列化与校验发生异常时，首次构建和热更新都应返回配置段名称。
 	defer func() {
 		if cause := recover(); cause != nil {
@@ -83,13 +125,6 @@ func (s Section[T]) decode(path string, doc *snapshot, defaults func() T) (resul
 	}()
 	if reflect.TypeFor[T]().Kind() != reflect.Struct {
 		return nil, fmt.Errorf("config: section %q requires a struct type, got %v", s, reflect.TypeFor[T]())
-	}
-	node, ok := doc.sections[string(s)]
-	if !ok && defaults != nil {
-		node, ok = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}, true
-	}
-	if !ok {
-		return nil, fmt.Errorf("config: %s: missing section %q", path, s)
 	}
 	if node.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("config: %s: section %q must be a mapping", path, s)
