@@ -13,12 +13,14 @@ import (
 	"github.com/mimis-s/mote/framework/actor"
 	"github.com/mimis-s/mote/framework/app"
 	"github.com/mimis-s/mote/framework/event"
+	"github.com/mimis-s/mote/framework/tracing"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
 // client 仅在节点内装配，业务只注入 event.Publisher 和 Snapshot。
 type client struct {
+	tracer   tracing.Provider    // 可选的消息发布与消费追踪器。
 	counters                     // 节点累计统计。
 	cfg      Config              // 启动时确定的配置。
 	mode     app.Mode            // 单点和集群共用同一传输方式。
@@ -149,7 +151,7 @@ func (c *client) BeforePublish(ctx context.Context, fail func(error)) error {
 	}
 	for _, route := range normal {
 		subject := c.subject(route.Type)
-		handler := func(msg *nats.Msg) { c.process(route, msg.Data, nil) }
+		handler := func(msg *nats.Msg) { c.process(route, msg.Data, msg.Header, nil) }
 		var sub *nats.Subscription
 		var err error
 		if route.Type.Scope == event.TargetedScope {
@@ -166,7 +168,7 @@ func (c *client) BeforePublish(ctx context.Context, fail func(error)) error {
 	for p, consumer := range consumers {
 		for range c.cfg.Workers {
 			worker, err := consumer.Consume(func(msg jetstream.Msg) {
-				c.process(p.routes[msg.Subject()], msg.Data(), msg)
+				c.process(p.routes[msg.Subject()], msg.Data(), msg.Headers(), msg)
 			}, jetstream.PullMaxMessages(1), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
 				if errors.Is(err, jetstream.ErrConsumerDeleted) || errors.Is(err, jetstream.ErrStreamNotFound) {
 					fail(err)

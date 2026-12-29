@@ -10,6 +10,7 @@ import (
 
 	"github.com/mimis-s/mote/framework/app"
 	"github.com/mimis-s/mote/framework/di"
+	"github.com/mimis-s/mote/framework/tracing"
 )
 
 type testActor struct {
@@ -54,7 +55,15 @@ func poolDef(kind string, n int) Definition {
 
 func setupRuntime(t testing.TB, defs ...Definition) (*Runtime, *app.Application, *Limiter) {
 	t.Helper()
+	return setupTracedRuntime(t, nil, defs...)
+}
+
+func setupTracedRuntime(t testing.TB, tr tracing.Provider, defs ...Definition) (*Runtime, *app.Application, *Limiter) {
+	t.Helper()
 	node := di.NewNode()
+	if tr != nil {
+		check(t, node.Add(di.Supply[tracing.Provider](tr)))
+	}
 	check(t, node.Add(di.Single[*Runtime]()))
 	scope := node.Service("game")
 	l, err := NewLimiter(DefaultLimits())

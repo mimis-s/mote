@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mimis-s/mote/framework/event"
 	"github.com/mimis-s/mote/framework/uid"
 )
 
@@ -39,6 +40,10 @@ func (c Context) Value(key any) any {
 	// 即使业务用 WithTimeout 包装当前帧，也不能通过组入口重新排队。
 	if key == (actorContextKey{}) {
 		return true
+	}
+	// 标准上下文包装后仍需校验当前帧，不能提前捕获发布函数。
+	if key == (event.PublisherKey{}) {
+		return c.EventPublisher()
 	}
 	return c.parent.Value(key)
 }

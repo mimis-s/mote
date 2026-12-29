@@ -4,12 +4,20 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mimis-s/mote/framework/tracing"
 	"github.com/mimis-s/mote/framework/transport/rpc/wire"
+	"github.com/mimis-s/mote/plugins/oteltracing"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	sdk "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -49,12 +57,16 @@ func connectedTransport(t *testing.T, service *testServer, policy Policy) (*Clie
 	t.Helper()
 	target := Target{"node-1", 2, "bufnet"}
 	l := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer(ServerOptions(target, func(ctx context.Context, method string, call *wire.Call) error {
+	opts := ServerOptions(target, func(ctx context.Context, method string, call *wire.Call) error {
 		if call.TargetId < 0 {
 			return ErrClosed
 		}
 		return nil
-	})...)
+	})
+	if policy.Tracer != nil {
+		opts = append(opts, TraceServerOptions(policy.Tracer)...)
+	}
+	srv := grpc.NewServer(opts...)
 	grpc_health_v1.RegisterHealthServer(srv, service)
 	if service.deliver != nil {
 		if err := RegisterPush(srv, service.deliver); err != nil {
@@ -176,6 +188,153 @@ func TestPooledClientsShareLimits(t *testing.T) {
 	}
 	if err := check(""); !errors.Is(err, ErrClosed) {
 		t.Fatal(err)
+	}
+}
+
+func TestUnsampledTracePropagation(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdk.NewTracerProvider(sdk.WithSpanProcessor(recorder))
+	defer tp.Shutdown(context.Background())
+	tr := oteltracing.Wrap(tp.Tracer("test"), tracing.Transport)
+	state, err := trace.ParseTraceState("vendor=test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceState: state})
+	c, base := connected(t, &testServer{check: func(ctx context.Context, _ string) error {
+		if !trace.SpanContextFromContext(ctx).Equal(sc.WithRemote(true)) {
+			return errors.New("未采样的 RPC 上下文丢失或被重建")
+		}
+		return nil
+	}}, Policy{Tracer: tr})
+	ctx := trace.ContextWithSpanContext(base, sc)
+	if _, err := grpc_health_v1.NewHealthClient(c.Conn()).Check(ctx, &grpc_health_v1.HealthCheckRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.Ended()) != 0 {
+		t.Fatal("未采样的 RPC 不应产生记录")
+	}
+}
+
+func spanAttr(span sdk.ReadOnlySpan, name string) string {
+	for _, kv := range span.Attributes() {
+		if string(kv.Key) == name {
+			return kv.Value.Emit()
+		}
+	}
+	return ""
+}
+
+func TestRPCSpanResults(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdk.NewTracerProvider(sdk.WithSpanProcessor(recorder))
+	defer tp.Shutdown(context.Background())
+	tr := oteltracing.Wrap(tp.Tracer("test"), tracing.Group)
+	c, base := connected(t, &testServer{check: func(ctx context.Context, name string) error {
+		switch name {
+		case "business":
+			return status.Error(codes.InvalidArgument, "private-message")
+		case "timeout":
+			return status.Error(codes.DeadlineExceeded, "private-message")
+		case "unavailable":
+			return status.Error(codes.Unavailable, "private-message")
+		}
+		return nil
+	}}, Policy{Tracer: tr, MaxInFlight: 1})
+	health := grpc_health_v1.NewHealthClient(c.Conn())
+	run := func(ctx context.Context, name, phase, result string, stage Stage, code codes.Code, server bool) {
+		t.Helper()
+		before := len(recorder.Ended())
+		_, err := health.Check(ctx, &grpc_health_v1.HealthCheckRequest{Service: name})
+		if StageOf(err) != stage || (err == nil) != (result == "ok") {
+			t.Fatalf("%s 投递结果异常 %v", name, err)
+		}
+		spans := recorder.Ended()[before:]
+		if len(spans) == 0 || len(spans) > 2 || (len(spans) == 2) != server {
+			t.Fatalf("%s 记录数量异常 %d", name, len(spans))
+		}
+		for _, s := range spans {
+			wantPhase := phase
+			if s.SpanKind() == trace.SpanKindServer {
+				wantPhase = "handler"
+			}
+			if spanAttr(s, "mote.rpc.result") != result || spanAttr(s, "mote.rpc.phase") != wantPhase ||
+				spanAttr(s, "mote.rpc.stage") != stageNames[stage] || spanAttr(s, "rpc.grpc.status_code") != strconv.Itoa(int(code)) ||
+				s.Status().Description != "" || len(s.Events()) != 0 || (s.Status().Code == otelcodes.Error) != (err != nil) {
+				t.Fatalf("%s %s 属性或状态错误 %v %v", name, s.SpanKind(), s.Attributes(), s.Status())
+			}
+		}
+	}
+	run(base, "success", "invoke", "ok", Completed, codes.OK, true)
+	run(base, "business", "invoke", "application_error", Completed, codes.InvalidArgument, true)
+	run(WithCall(base, &wire.Call{TargetId: -1}), "reject", "invoke", "rejected", NotExecuted, codes.PermissionDenied, false)
+	run(WithCall(base, &wire.Call{Stack: make([]*wire.Reference, 17)}), "metadata", "prepare", "metadata_error", NotExecuted, codes.Unknown, false)
+	ctx, cancel := context.WithCancel(base)
+	cancel()
+	run(ctx, "cancel", "admission", "canceled", NotExecuted, codes.Canceled, false)
+	c.inFlight.Store(1)
+	run(base, "busy", "admission", "busy", NotExecuted, codes.Unknown, false)
+	c.inFlight.Store(0)
+	run(base, "timeout", "invoke", "timeout", Unknown, codes.DeadlineExceeded, true)
+	run(base, "unavailable", "invoke", "rpc_error", Unknown, codes.Unavailable, true)
+}
+
+// 验证传输层使用注入的传播器，不能在拦截器里写死 W3C。
+type customProvider struct {
+	tracing.Provider // 复用原有追踪器和粒度，仅替换消息头传播规则。
+}
+
+type markerKey struct{}
+
+func (p customProvider) Propagator() propagation.TextMapPropagator { return p }
+func (customProvider) Fields() []string                            { return []string{"x-mote-test"} }
+func (customProvider) Inject(_ context.Context, carrier propagation.TextMapCarrier) {
+	carrier.Set("x-mote-test", "injected")
+}
+func (customProvider) Extract(ctx context.Context, carrier propagation.TextMapCarrier) context.Context {
+	return context.WithValue(ctx, markerKey{}, carrier.Get("x-mote-test"))
+}
+
+func TestCustomTraceProvider(t *testing.T) {
+	tp := sdk.NewTracerProvider()
+	defer tp.Shutdown(context.Background())
+	tr := customProvider{oteltracing.Wrap(tp.Tracer("custom"), tracing.Transport)}
+	c, ctx := connected(t, &testServer{check: func(ctx context.Context, _ string) error {
+		if ctx.Value(markerKey{}) != "injected" || len(metadata.ValueFromIncomingContext(ctx, "traceparent")) != 0 {
+			return errors.New("未使用插件传播器")
+		}
+		return nil
+	}}, Policy{Tracer: tr})
+	if _, err := grpc_health_v1.NewHealthClient(c.Conn()).Check(ctx, &grpc_health_v1.HealthCheckRequest{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTracePropagation(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdk.NewTracerProvider(sdk.WithSpanProcessor(recorder))
+	defer tp.Shutdown(context.Background())
+	tr := oteltracing.Wrap(tp.Tracer("test"), tracing.Group)
+	c, base := connected(t, &testServer{check: func(ctx context.Context, _ string) error {
+		if len(metadata.ValueFromIncomingContext(ctx, "private")) != 0 || len(metadata.ValueFromIncomingContext(ctx, "baggage")) != 0 || CallFrom(ctx).GetCallId() != 88 {
+			return errors.New("unexpected metadata")
+		}
+		return nil
+	}}, Policy{Tracer: tr})
+	ctx, root := tr.Start(base, "root")
+	ctx = metadata.AppendToOutgoingContext(WithCall(ctx, &wire.Call{CallId: 88}), "private", "token", "baggage", "foo=bar")
+	_, err := grpc_health_v1.NewHealthClient(c.Conn()).Check(ctx, &grpc_health_v1.HealthCheckRequest{})
+	root.End()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spans := recorder.Ended()
+	if len(spans) != 3 {
+		t.Fatal("RPC 调用链不完整", len(spans))
+	}
+	srv, cli := spans[0], spans[1]
+	if srv.SpanKind() != trace.SpanKindServer || cli.SpanKind() != trace.SpanKindClient || srv.SpanContext().TraceID() != root.SpanContext().TraceID() || !srv.Parent().IsRemote() || srv.Parent().SpanID() != cli.SpanContext().SpanID() || cli.Parent().SpanID() != root.SpanContext().SpanID() {
+		t.Fatal("RPC 跨节点父子关系错误")
 	}
 }
 
@@ -352,6 +511,9 @@ func TestBatchTriggers(t *testing.T) {
 }
 
 func TestInvalidAckAndNewStream(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdk.NewTracerProvider(sdk.WithSpanProcessor(recorder))
+	defer tp.Shutdown(context.Background())
 	var attempts atomic.Int32
 	c, ctx := connected(t, &testServer{push: func(s wire.GatewayPush_PushServer) error {
 		for {
@@ -370,7 +532,7 @@ func TestInvalidAckAndNewStream(t *testing.T) {
 				return err
 			}
 		}
-	}}, Policy{})
+	}}, Policy{Tracer: oteltracing.Wrap(tp.Tracer("test"), tracing.Group)})
 	for i, want := range []error{ErrInvalidAck, ErrInvalidAck, nil} {
 		p, err := c.OpenPush(ctx, PushConfig{})
 		if err != nil {
@@ -386,6 +548,15 @@ func TestInvalidAckAndNewStream(t *testing.T) {
 		if s := p.Stats(); want != nil && (s.Acked != 0 || s.Gaps != 1 || s.Items != 0) {
 			t.Fatalf("非法确认不能推进进度，断流后应通知补快照 %+v", s)
 		}
+	}
+	var results []string
+	for _, span := range recorder.Ended() {
+		if span.SpanKind() == trace.SpanKindClient {
+			results = append(results, spanAttr(span, "mote.rpc.phase")+"/"+spanAttr(span, "mote.rpc.result"))
+		}
+	}
+	if len(results) != 3 || results[0] != "ack/invalid_ack" || results[1] != results[0] || results[2] != "stream/ok" {
+		t.Fatal(results)
 	}
 }
 

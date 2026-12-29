@@ -1,6 +1,7 @@
 package mq
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,8 +16,13 @@ import (
 	"github.com/mimis-s/mote/framework/di"
 	"github.com/mimis-s/mote/framework/event"
 	"github.com/mimis-s/mote/framework/router"
+	"github.com/mimis-s/mote/framework/tracing"
+	"github.com/mimis-s/mote/plugins/oteltracing"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	sdk "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func must(t *testing.T, err error) {
@@ -123,7 +129,7 @@ func (s *service) Declare() (app.Declaration, error) {
 	return actor.Declare(router.Balanced, actor.Definition{Role: s.role, Members: []actor.Member{member}})
 }
 
-func setup(t *testing.T, url string, mode app.Mode, enabled []string, dispatch GatewayDispatch) (*app.Application, *service, chan result) {
+func setup(t *testing.T, url string, mode app.Mode, enabled []string, dispatch GatewayDispatch, providers ...di.Provider) (*app.Application, *service, chan result) {
 	t.Helper()
 	out := make(chan result, 32)
 	gate := &service{name: "gateway", kind: "Session", role: actor.Gateway, out: out}
@@ -131,6 +137,7 @@ func setup(t *testing.T, url string, mode app.Mode, enabled []string, dispatch G
 	rank := &service{name: "rank", kind: "Rank", role: actor.Public, out: out}
 	record := &service{name: "record", kind: "Record", role: actor.Public, out: out}
 	b := app.NewBuilder().WithMode(mode).Add(di.Single[*actor.Runtime]()).AddService(rank, record, player, gate)
+	b.Add(providers...)
 	if dispatch != nil {
 		b.Add(di.Supply(dispatch))
 	}
@@ -195,6 +202,160 @@ func TestEventContracts(t *testing.T) {
 	for _, err := range []error{PublishGlobal(ctx, &opened{}, 1), PublishTargeted(ctx, 0, notify{}, 1), PublishGlobal(ctx, opened{}, 0), PublishGlobal(ctx, opened{}, 1, 2)} {
 		if !errors.Is(err, event.ErrInvalid) {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestForceSampleActorEvent(t *testing.T) {
+	out := make(chan result, 4)
+	gate := &service{name: "gateway", kind: "Session", role: actor.Gateway, out: out}
+	rank := &service{name: "rank", kind: "Rank", role: actor.Public, out: out}
+	b := app.NewBuilder().WithMode(app.Standalone).Add(di.Single[*actor.Runtime]()).AddService(gate, rank)
+	path := filepath.Join(t.TempDir(), "trace.jsonl")
+	zero := 0.0
+	oteltracing.Register(b, oteltracing.Config{TraceFile: path, SampleRatio: &zero})
+	Register(b, Config{URL: testServer(t), Namespace: "mote.force", Workers: 1})
+	a, err := b.Build()
+	must(t, err)
+	ctx := context.Background()
+	must(t, a.Start(ctx))
+	t.Cleanup(func() { must(t, a.Stop(ctx)) })
+	ref := actor.Ref{Kind: "Session", ID: 1}
+	r := resolve[*actor.Runtime](t, gate)
+	var parent trace.SpanContext
+	must(t, r.Run(ctx, actor.Request{Self: ref, Origin: ref, RequestID: 1}, func(_ any, c actor.Context) error {
+		parent = trace.SpanContextFromContext(c)
+		if err := PublishGlobal(tracing.ForceSample(c), settled{MatchID: 11}, 1); err != nil {
+			return err
+		}
+		return PublishGlobal(c, opened{}, 2)
+	}))
+	for range 2 {
+		receive(t, out)
+	}
+	must(t, a.Stop(ctx))
+	data, err := os.ReadFile(path)
+	must(t, err)
+	if !parent.IsValid() || parent.IsSampled() {
+		t.Fatal("事件强制采样不应改变入口决定")
+	}
+	spans := map[string]string{}
+	parents := map[string]string{}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	for dec.More() {
+		var line struct {
+			Name   string `json:"name"`           // 操作名。
+			Trace  string `json:"trace_id"`       // 原始 Actor 链路。
+			Span   string `json:"span_id"`        // 本次操作。
+			Parent string `json:"parent_span_id"` // 父操作。
+		}
+		must(t, dec.Decode(&line))
+		if line.Trace != parent.TraceID().String() || line.Span == "" || spans[line.Name] != "" {
+			t.Fatal(string(data))
+		}
+		spans[line.Name], parents[line.Name] = line.Span, line.Parent
+	}
+	if len(spans) != 3 || parents["mq.publish MatchFinished"] != parent.SpanID().String() ||
+		parents["mq.consume MatchFinished"] != spans["mq.publish MatchFinished"] ||
+		parents["actor.dispatch Rank"] != spans["mq.consume MatchFinished"] {
+		t.Fatalf("应只记录标记事件及其下游 %s", data)
+	}
+}
+
+func TestNATSUnsampledTracePropagation(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdk.NewTracerProvider(sdk.WithSpanProcessor(recorder))
+	defer tp.Shutdown(context.Background())
+	tr := oteltracing.Wrap(tp.Tracer("test"), tracing.Transport)
+	state, err := trace.ParseTraceState("vendor=test")
+	must(t, err)
+	sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceState: state})
+	delivered := make(chan trace.SpanContext, 2)
+	a, s, _ := setup(t, testServer(t), app.Cluster, []string{"gateway"}, func(ctx context.Context, _ actor.EventRoute, _ event.Message) error {
+		delivered <- trace.SpanContextFromContext(ctx)
+		return nil
+	}, di.Supply[tracing.Provider](tr))
+	ctx := context.Background()
+	must(t, a.Start(ctx))
+	pub := WithPublisher(trace.ContextWithSpanContext(ctx, sc), resolve[event.Publisher](t, s))
+	// 分别覆盖 Core NATS 和 JetStream。
+	must(t, PublishTargeted(pub, 55, notify{}, 91))
+	must(t, PublishTargeted(pub, 55, reward{Amount: 1}, 92))
+	for range 2 {
+		select {
+		case got := <-delivered:
+			if !got.Equal(sc.WithRemote(true)) {
+				t.Fatal("未采样的 NATS 上下文丢失或被重建")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("未收到事件")
+		}
+	}
+	must(t, a.Stop(ctx))
+	if len(recorder.Ended()) != 0 {
+		t.Fatal("未采样的 MQ 不应产生记录")
+	}
+}
+
+func TestNATSTracing(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdk.NewTracerProvider(sdk.WithSpanProcessor(recorder))
+	defer tp.Shutdown(context.Background())
+	tr := oteltracing.Wrap(tp.Tracer("test"), tracing.Group)
+	url := testServer(t)
+	a, s, out := setup(t, url, app.Standalone, nil, nil, di.Supply[tracing.Provider](tr))
+	ctx := context.Background()
+	must(t, a.Start(ctx))
+	pub := WithPublisher(ctx, resolve[event.Publisher](t, s))
+	must(t, PublishGlobal(pub, opened{}, 91))
+	for range 2 {
+		receive(t, out)
+	}
+	must(t, PublishGlobal(pub, settled{MatchID: 51}, 92))
+	for range 2 {
+		receive(t, out)
+	}
+	// 业务失败后每次重投都要保留原发布者，但各自生成独立消费记录。
+	must(t, PublishTargeted(pub, 55, reward{Amount: -1}, 93))
+	stats := resolve[Snapshot](t, s)
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && stats().Dead == 0; {
+		time.Sleep(time.Millisecond)
+	}
+	must(t, a.Stop(ctx))
+	var source trace.SpanID
+	var retries []sdk.ReadOnlySpan
+	for _, span := range recorder.Ended() {
+		switch span.Name() {
+		case "mq.publish reward":
+			source = span.SpanContext().SpanID()
+		case "mq.consume reward":
+			retries = append(retries, span)
+		}
+	}
+	if !source.IsValid() || len(retries) != 2 || retries[0].Parent().SpanID() != source || retries[1].Parent().SpanID() != source || retries[0].SpanContext().SpanID() == retries[1].SpanContext().SpanID() {
+		t.Fatal("重投链路不完整")
+	}
+	for _, name := range []string{"opened", "MatchFinished"} {
+		var producer, consumer sdk.ReadOnlySpan
+		for _, span := range recorder.Ended() {
+			if span.Name() == "mq.publish "+name {
+				producer = span
+			}
+			if span.Name() == "mq.consume "+name {
+				consumer = span
+			}
+		}
+		if producer == nil || consumer == nil || producer.SpanKind() != trace.SpanKindProducer || consumer.SpanKind() != trace.SpanKindConsumer || !consumer.Parent().IsRemote() || consumer.Parent().SpanID() != producer.SpanContext().SpanID() {
+			t.Fatalf("NATS 未传递 %s 的父级", name)
+		}
+		found := false
+		for _, span := range recorder.Ended() {
+			if (span.Name() == "actor.dispatch Rank" || span.Name() == "actor.dispatch Record") && span.Parent().SpanID() == consumer.SpanContext().SpanID() && span.SpanContext().TraceID() == producer.SpanContext().TraceID() {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("事件 %s 的 Actor 调用丢失上下文", name)
 		}
 	}
 }

@@ -89,6 +89,9 @@ func (h *grpcHost) Start(context.Context) error {
 	}
 	target := rpc.Target{InstanceID: self.InstanceID, Generation: self.Generation, Endpoint: self.Endpoint}
 	options := rpc.ServerOptions(target, h.opts.Authorize)
+	if h.runtime.tracer != nil {
+		options = append(options, rpc.TraceServerOptions(h.runtime.tracer)...)
+	}
 	h.server = grpc.NewServer(append(options, h.opts.Options...)...)
 	// 本地装配时已拒绝重复 Kind，每种类型只注册一次，与实例和池大小无关。
 	for _, bind := range h.runtime.bindings {

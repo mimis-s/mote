@@ -2,7 +2,7 @@
 
 [服务端架构](architecture.md) · [运行模式](deployment.md) · [共享协议](../protocol.md)
 
-仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，游戏业务放在 `internal/`。单点和集群共用[同一启动入口](startup.md)。下图列出包的职责和后续规划，具体用法见[已实现的组件](../../README.md#已实现的组件)。
+仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，可选插件放在 `plugins/`，游戏业务放在 `internal/`。单点和集群共用[同一启动入口](startup.md)。下图列出包的职责和后续规划，具体用法见[已实现的组件](../../README.md#已实现的组件)。
 
 ```text
 mote/
@@ -46,8 +46,12 @@ mote/
 │   ├── cluster/
 │   │   ├── lease.go                 # 分片分配、续租、代次检查
 │   │   └── drain.go                 # 就绪状态、排空和接管
+│   ├── tracing/                     # 已实现，追踪接口、粒度和采样标记
 │   └── storage/                     # 通用连接管理，不含游戏集合定义
 │       └── redisx/                  # 已实现，Redis 单机、哨兵和集群客户端的 DI 注入与启动检查
+├── plugins/                         # 按节点显式注册，共用 Application 与 DI 生命周期
+│   ├── oteltracing/                 # 已实现，OTel SDK、采样、OTLP gRPC 与 JSONL 导出
+│   └── prommetrics/                 # 已实现，Prometheus 观察接口、快照与 HTTP 导出
 ├── internal/
 │   ├── bootstrap/
 │   │   ├── services.go              # 按部署配置选择 Service 模块

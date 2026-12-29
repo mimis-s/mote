@@ -17,9 +17,11 @@ import (
 	"github.com/mimis-s/mote/framework/config"
 	"github.com/mimis-s/mote/framework/di"
 	"github.com/mimis-s/mote/framework/event"
+	"github.com/mimis-s/mote/framework/tracing"
 	"github.com/mimis-s/mote/framework/uid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Config 在节点启动时读取。共享同一命名空间的节点必须使用一致的持久化配置。
@@ -97,7 +99,7 @@ func Register(b *app.Builder, cfg Config) {
 	b.Add(di.SingleProvide(factory{cfg}), di.SingleProvide(senderFactory{}), di.SingleProvide(statsFactory{}))
 }
 
-func (f factory) Constructor(mode app.Mode, r *actor.Runtime, file di.Optional[*config.Config], gateway di.Optional[GatewayDispatch]) (*client, error) {
+func (f factory) Constructor(mode app.Mode, r *actor.Runtime, file di.Optional[*config.Config], gateway di.Optional[GatewayDispatch], tr di.Optional[tracing.Provider]) (*client, error) {
 	live, err := config.Section[Config]("mq").WithDefaults(file.Value, func() Config { return f.cfg.defaults(mode) })
 	if err != nil {
 		return nil, err
@@ -107,7 +109,7 @@ func (f factory) Constructor(mode app.Mode, r *actor.Runtime, file di.Optional[*
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return &client{cfg: cfg, mode: mode, r: r, gateway: gateway.Value}, nil
+	return &client{cfg: cfg, mode: mode, r: r, gateway: gateway.Value, tracer: tr.Value}, nil
 }
 
 type senderFactory struct{}
@@ -142,11 +144,9 @@ type counters struct {
 	inFlight  atomic.Int64  // 处理中。
 }
 
-type publisherKey struct{}
-
 // WithPublisher 供 Actor 以外的组件绑定由 DI 注入的发布函数。
 func WithPublisher(ctx context.Context, p event.Publisher) context.Context {
-	return context.WithValue(ctx, publisherKey{}, p)
+	return context.WithValue(ctx, event.PublisherKey{}, p)
 }
 
 // PublishGlobal 默认从 UID 获取编号。重发待发记录时，最后一个参数传入原始事件编号。
@@ -169,12 +169,7 @@ func publish[E event.Value](ctx context.Context, player int64, v E, ids []int64)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var send event.Publisher
-	if c, ok := ctx.(actor.Context); ok {
-		send = c.EventPublisher()
-	} else {
-		send, _ = ctx.Value(publisherKey{}).(event.Publisher)
-	}
+	send, _ := ctx.Value(event.PublisherKey{}).(event.Publisher)
 	if send == nil {
 		return errors.New("mq: publisher unavailable")
 	}
@@ -212,7 +207,7 @@ func (c *client) subject(d event.Type) string {
 func (c *client) stream(suffix string) string {
 	return strings.ReplaceAll(c.cfg.Namespace, ".", "-") + "_" + suffix
 }
-func (c *client) publish(ctx context.Context, d event.Type, m event.Message) error {
+func (c *client) publish(ctx context.Context, d event.Type, m event.Message) (err error) {
 	if !c.ready.Load() {
 		return actor.ErrClosed
 	}
@@ -223,15 +218,22 @@ func (c *client) publish(ctx context.Context, d event.Type, m event.Message) err
 	if err != nil {
 		return err
 	}
-	subject := c.subject(d)
+	msg := &nats.Msg{Subject: c.subject(d), Data: data}
+	if c.tracer != nil {
+		var span trace.Span
+		ctx, span = tracing.StartTransport(ctx, c.tracer, "mq.publish ", d.Name, trace.SpanKindProducer)
+		defer func() { tracing.Finish(span, err) }()
+		msg.Header = make(nats.Header)
+		c.tracer.Propagator().Inject(ctx, tracing.Carrier(msg.Header))
+	}
 	if d.Reliable {
 		key := d.Name + ":" + strconv.FormatInt(m.PlayerID, 10) + ":" + strconv.FormatInt(m.ID, 10)
-		_, err = c.js.Publish(ctx, subject, data, jetstream.WithMsgID(key))
+		_, err = c.js.PublishMsg(ctx, msg, jetstream.WithMsgID(key))
 	} else {
-		err = c.nc.Publish(subject, data)
+		err = c.nc.PublishMsg(msg)
 	}
 	if err != nil {
-		return fmt.Errorf("mq: publish %s: %w", subject, err)
+		return fmt.Errorf("mq: publish %s: %w", msg.Subject, err)
 	}
 	c.published.Add(1)
 	return nil

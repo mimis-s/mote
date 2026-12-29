@@ -10,11 +10,14 @@ import (
 
 	"github.com/mimis-s/mote/framework/actor"
 	"github.com/mimis-s/mote/framework/event"
+	"github.com/mimis-s/mote/framework/tracing"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // process 在 NATS 的订阅回调内同步执行。只允许拿到原始消息的消费者确认。
-func (c *client) process(route actor.EventRoute, data []byte, msg jetstream.Msg) {
+func (c *client) process(route actor.EventRoute, data []byte, headers nats.Header, msg jetstream.Msg) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -25,10 +28,19 @@ func (c *client) process(route actor.EventRoute, data []byte, msg jetstream.Msg)
 	defer c.wg.Done()
 	c.inFlight.Add(1)
 	defer c.inFlight.Add(-1)
-	err := c.deliver(route, data)
+	parent := context.Background()
+	var span trace.Span
+	if c.tracer != nil {
+		parent = c.tracer.Propagator().Extract(parent, tracing.Carrier(headers))
+		parent, span = tracing.StartTransport(parent, c.tracer, "mq.consume ", route.Type.Name, trace.SpanKindConsumer)
+	}
+	err := c.deliver(parent, route, data)
+	if span != nil {
+		tracing.Finish(span, err)
+	}
 	if err != nil {
 		c.failed.Add(1)
-		slog.Warn("MQ 事件处理失败", "event", route.Type.Name, "service", route.Service, "error", err)
+		slog.WarnContext(parent, "MQ 事件处理失败", "event", route.Type.Name, "service", route.Service, "error", err)
 	} else {
 		c.handled.Add(1)
 	}
@@ -65,7 +77,7 @@ func (c *client) process(route actor.EventRoute, data []byte, msg jetstream.Msg)
 	}
 }
 
-func (c *client) deliver(route actor.EventRoute, data []byte) (err error) {
+func (c *client) deliver(parent context.Context, route actor.EventRoute, data []byte) (err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			err = fmt.Errorf("%w: %v", actor.ErrPanic, v)
@@ -81,7 +93,7 @@ func (c *client) deliver(route actor.EventRoute, data []byte) (err error) {
 	if err = m.Validate(route.Type); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), c.cfg.Timeout)
+	ctx, cancel := context.WithTimeout(parent, c.cfg.Timeout)
 	defer cancel()
 	if route.Type.Scope == event.TargetedScope {
 		return c.gateway(ctx, route, m)

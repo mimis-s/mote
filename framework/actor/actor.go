@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/mimis-s/mote/framework/tracing"
 	"github.com/mimis-s/mote/framework/uid"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -153,6 +154,22 @@ func call[T, In, Out any](c Context, target Ref, method func(T, Context, In) (Ou
 	child = c.exec.push(c.parent, target, 0, event)
 	if child.exec == nil {
 		return out, ErrInactive
+	}
+	if g := child.exec.group; g.traceMember(event) && tracing.ShouldStart(child.parent) {
+		d := g.service.spans[target.Kind]
+		name := d.call
+		if event {
+			name = d.event
+		}
+		parent, span := d.start(child.parent, g.service.runtime.tracer, name)
+		child.parent = parent
+		defer func() {
+			if p := recover(); p != nil {
+				tracing.Finish(span, ErrPanic)
+				panic(p)
+			}
+			tracing.Finish(span, err)
+		}()
 	}
 	return method(dst, child, in)
 }

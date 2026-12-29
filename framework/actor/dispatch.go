@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/mimis-s/mote/framework/registry"
 	"github.com/mimis-s/mote/framework/router"
+	"github.com/mimis-s/mote/framework/tracing"
 	"github.com/mimis-s/mote/framework/transport/rpc"
 	"github.com/mimis-s/mote/framework/transport/rpc/wire"
 	"github.com/mimis-s/mote/framework/uid"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Run 只允许受信网关建立新的调用树。上游为远端 Actor 时使用 Receive。
@@ -200,7 +204,19 @@ func (r *Runtime) dispatch(m message, from Role) error {
 	return t.dispatch(m, from)
 }
 
-func (t *table) dispatch(m message, from Role) error {
+func (t *table) dispatch(m message, from Role) (err error) {
+	r := t.service.runtime
+	if r.observer != nil {
+		start := time.Now()
+		defer func() { r.observer.ObserveDispatch(t.service.name, m.req.Self.Kind, time.Since(start), err) }()
+	}
+	if t.service.spans != nil && tracing.ShouldStart(m.ctx) {
+		d := t.service.spans[m.req.Self.Kind]
+		var span trace.Span
+		m.ctx, span = d.start(m.ctx, r.tracer, d.dispatch)
+		defer func() { tracing.Finish(span, err) }()
+	}
+
 	if !t.service.gate.TryRLock() {
 		return ErrClosed
 	}
@@ -232,6 +248,58 @@ func (t *table) dispatch(m message, from Role) error {
 		}
 	}
 	return err
+}
+
+// 同种成员的所有实例共享描述，不在请求路径拼接名称或构造属性。
+type actorSpans struct {
+	dispatch string               // 进入执行组。
+	call     string               // 组内直接调用。
+	event    string               // 本地事件订阅者。
+	attrs    []attribute.KeyValue // 只读服务名和成员类型。
+}
+
+// 与成员注册共用一次遍历，关闭追踪时不分配描述表。
+func (s *serviceRuntime) registerSpans(kind string) {
+	r := s.runtime
+	if !r.traceGroups {
+		return
+	}
+	if s.spans == nil {
+		s.spans = make(map[string]*actorSpans)
+	}
+	d := &actorSpans{
+		dispatch: "actor.dispatch " + kind,
+		attrs: []attribute.KeyValue{
+			attribute.String("mote.service", s.name),
+			attribute.String("mote.actor.kind", kind),
+		},
+	}
+	if r.traceCalls {
+		d.call = "actor.call " + kind
+	}
+	if r.traceEvents {
+		d.event = "actor.event " + kind
+	}
+	s.spans[kind] = d
+}
+
+// 底层 Run 可以不带服务。未开启对应粒度时跳过上下文检查和成员查表。
+func (g *ExecutionGroup) traceMember(event bool) bool {
+	if g == nil || g.service == nil {
+		return false
+	}
+	if event {
+		return g.service.runtime.traceEvents
+	}
+	return g.service.runtime.traceCalls
+}
+
+func (d *actorSpans) start(ctx context.Context, tr tracing.Provider, name string) (context.Context, trace.Span) {
+	ctx, span := tr.Start(ctx, name)
+	if span.IsRecording() {
+		span.SetAttributes(d.attrs...)
+	}
+	return ctx, span
 }
 
 func reference(ref Ref) *wire.Reference { return &wire.Reference{Kind: ref.Kind, Id: ref.ID} }

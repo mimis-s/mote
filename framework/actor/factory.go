@@ -187,6 +187,7 @@ func (reg registration) Constructor(r *Runtime, l *Limiter, pub di.Optional[even
 				return nil, fmt.Errorf("actor: duplicate kind %s", m.kind)
 			}
 			r.kinds[m.kind] = t
+			s.registerSpans(m.kind)
 			for _, b := range m.events {
 				if b.decode != nil {
 					route := EventRoute{Service: s.name, Kind: m.kind, Type: b.remote}

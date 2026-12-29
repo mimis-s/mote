@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mimis-s/mote/framework/config"
+	"github.com/mimis-s/mote/framework/tracing"
 )
 
 // State 表示一个目标节点下某个方法的熔断状态。
@@ -19,6 +20,7 @@ const (
 
 // Policy 的零值使用默认策略。所有回调均须并发安全且快速返回。
 type Policy struct {
+	Tracer        tracing.Provider                              // 可选的节点级 OpenTelemetry 追踪器。
 	Live          *config.Live[Config]                          // 节点共享配置，显式指定的非零参数优先。
 	Connections   int                                           // 同一节点复用的连接数，默认一条。所有连接共享并发额度和熔断状态。
 	MaxInFlight   int                                           // 同一目标节点允许的并发一元调用数，默认 256。

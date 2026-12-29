@@ -49,6 +49,7 @@ sequenceDiagram
 | 如何记录启动错误和在线调整日志级别 | [Logger 运行示例](framework/logger/README.md#运行示例) |
 | 如何查看日志积压和分级丢弃 | [Grafana 示意图和 PromQL](framework/logger/README.md#grafana-监控与-promql) |
 | 如何快进、暂停游戏时间，测试跨天刷新 | [GameClock 单点调时](framework/clock/README.md) · [Redis 集群同步](framework/clock/README.md#集群同步) |
+| 如何采集节点指标和跟踪跨节点调用 | [插件装配](framework/tracing/README.md) · [Prometheus 指标](plugins/prommetrics/README.md) · [OpenTelemetry 追踪](plugins/oteltracing/README.md) |
 | 如何生成业务 ID、划分机器编号范围 | [UID 单点接入与集群授权](framework/uid/README.md) |
 | 如何注入 Redis 单机、哨兵和集群连接池 | [Redis 单实例和多实例接入](framework/storage/redisx/README.md) |
 | 如何发布节点、查询服务和管理 MachineID 租约 | [Registry 接入与架构图](framework/registry/README.md) · [三种后端压测](framework/registry/README.md#三种后端压测) |

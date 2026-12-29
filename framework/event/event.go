@@ -133,6 +133,9 @@ func (m Message) Validate(d Type) error {
 // Publisher 只提供发送能力，业务无法通过它访问 MQ 的订阅接口。
 type Publisher func(context.Context, Type, Message) error
 
+// PublisherKey 让 Actor 和 MQ 在标准上下文中共享发布能力，不传递 Actor 执行权。
+type PublisherKey struct{}
+
 type idKey struct{}
 
 // WithID 在消息进入执行组时保留原始事件编号，供业务幂等提交使用。

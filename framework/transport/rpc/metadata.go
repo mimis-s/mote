@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mimis-s/mote/framework/tracing"
 	"github.com/mimis-s/mote/framework/transport/rpc/wire"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -181,7 +182,11 @@ func (c *Client) outgoing(ctx context.Context) (context.Context, error) {
 	}
 	enc.buf = data
 	// 不把入口携带的任意出站标头转发给内部节点。
-	return metadata.NewOutgoingContext(ctx, metadata.MD{callHeader: {string(data)}}), nil
+	md := metadata.MD{callHeader: {string(data)}}
+	if c.policy.Tracer != nil {
+		c.policy.Tracer.Propagator().Inject(ctx, tracing.Carrier(md))
+	}
+	return metadata.NewOutgoingContext(ctx, md), nil
 }
 
 // Authorize 由业务装配层校验受信对端、调用权限、调用栈和分片归属。

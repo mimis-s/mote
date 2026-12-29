@@ -12,6 +12,7 @@ import (
 	"github.com/mimis-s/mote/framework/config"
 	"github.com/mimis-s/mote/framework/di"
 	"github.com/mimis-s/mote/framework/registry"
+	"github.com/mimis-s/mote/framework/tracing"
 	"google.golang.org/grpc"
 )
 
@@ -53,11 +54,59 @@ type cacheFactory struct {
 	opts   []grpc.DialOption // 构建节点时传给缓存的拨号选项。
 }
 
-func (f cacheFactory) Constructor(reg *registry.Registry, live di.Optional[*config.Live[Config]]) (*ClientCache, error) {
+// ResultObserver 供节点采集跨连接代次的调用结果和耗时。
+type ResultObserver interface{ ObserveRPC(Result) }
+
+func (f cacheFactory) Constructor(reg *registry.Registry, live di.Optional[*config.Live[Config]], tr di.Optional[tracing.Provider], observer di.Optional[ResultObserver]) (*ClientCache, error) {
+	if f.policy.Tracer == nil {
+		f.policy.Tracer = tr.Value
+	}
+	if observer.Value != nil {
+		previous := f.policy.Observe
+		f.policy.Observe = func(result Result) {
+			observer.Value.ObserveRPC(result)
+			if previous != nil {
+				previous(result)
+			}
+		}
+	}
 	if f.policy.Live == nil {
 		f.policy.Live = live.Value
 	}
 	return NewClientCache(reg, f.policy, f.opts...), nil
+}
+
+// CacheStats 是本机连接缓存的瞬时统计，节点代次回收后不再计入。
+type CacheStats struct {
+	Targets  int   // 正在复用的远端节点数。
+	InFlight int64 // 正在占用额度的一元调用数。
+	Open     int   // 当前打开的熔断器数。
+	HalfOpen int   // 正在进行半开探测的熔断器数。
+}
+
+// Stats 只遍历当前缓存和熔断器，不访问注册中心，不触发拨号。
+func (c *ClientCache) Stats() CacheStats {
+	var s CacheStats
+	c.clients.Range(func(_, value any) bool {
+		client := value.(*Client)
+		s.Targets++
+		s.InFlight += client.inFlight.Load()
+		client.breakers.Range(func(_, value any) bool {
+			b := value.(*breaker)
+			b.mu.Lock()
+			state := b.state
+			b.mu.Unlock()
+			switch state {
+			case Open:
+				s.Open++
+			case HalfOpen:
+				s.HalfOpen++
+			}
+			return true
+		})
+		return true
+	})
+	return s
 }
 
 // Load 供 Router 抽样，不拨号、不等待创建，也不占用半开探测资格。

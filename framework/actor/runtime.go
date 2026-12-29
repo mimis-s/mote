@@ -15,37 +15,61 @@ import (
 	"github.com/mimis-s/mote/framework/event"
 	"github.com/mimis-s/mote/framework/registry"
 	"github.com/mimis-s/mote/framework/router"
+	"github.com/mimis-s/mote/framework/tracing"
 	"github.com/mimis-s/mote/framework/transport/rpc"
 )
 
+// DispatchObserver 只观测进入执行组的请求，包含准入、排队和执行耗时。
+type DispatchObserver interface {
+	ObserveDispatch(service, kind string, elapsed time.Duration, err error)
+}
+
+// RangeLimits 读取活跃服务的额度快照，不遍历玩家实例，也不等待停服锁。
+func (r *Runtime) RangeLimits(visit func(string, LimiterStats)) {
+	for _, s := range r.services {
+		if !s.gate.TryRLock() {
+			continue
+		}
+		stats := s.limiter.Stats()
+		s.gate.RUnlock()
+		visit(s.name, stats)
+	}
+}
+
 // Runtime 在节点构建时填充类型表，运行期只读。不同服务的实例与并发额度相互隔离。
 type Runtime struct {
-	eventTypes map[string]event.Type     // 校验多个服务之间的事件名称冲突。
-	targets    map[string]EventRoute     // 网关可见的玩家事件路由，不持有玩家实例。
-	routes     map[string]RouteInfo      // 全部声明的逻辑路由，不持有节点地址或远端工厂。
-	kinds      map[string]*table         // 任一成员类型均可直接找到所属组。
-	services   []*serviceRuntime         // 已选中的服务，供轮询使用。
-	bindings   []grpcBinding             // 本节点启用的 gRPC 适配器，按服务和成员声明顺序排列。
-	router     *router.Router            // 可选的跨节点选址组件。
-	settings   *config.Live[routeConfig] // 按来源服务和目标服务配置的路由策略。
-	owner      OwnerResolver             // 固定归属的权威查询，由启动层按需注入。
-	clients    *rpc.ClientCache          // 本机共享的远端连接，选到远端才使用。
-	seconds    atomic.Int64              // 自启动以来经过的真实秒数。
-	cancel     context.CancelFunc        // 取消节点唯一的回收协程。
-	wg         sync.WaitGroup            // 等待回收结束。
+	tracer      tracing.Provider          // 可选的节点追踪器。
+	traceGroups bool                      // 是否追踪执行组入口，构造时确定。
+	traceCalls  bool                      // 是否追踪组内调用。
+	traceEvents bool                      // 是否追踪本地事件。
+	observer    DispatchObserver          // 可选的执行组耗时统计。
+	eventTypes  map[string]event.Type     // 校验多个服务之间的事件名称冲突。
+	targets     map[string]EventRoute     // 网关可见的玩家事件路由，不持有玩家实例。
+	routes      map[string]RouteInfo      // 全部声明的逻辑路由，不持有节点地址或远端工厂。
+	kinds       map[string]*table         // 任一成员类型均可直接找到所属组。
+	services    []*serviceRuntime         // 已选中的服务，供轮询使用。
+	bindings    []grpcBinding             // 本节点启用的 gRPC 适配器，按服务和成员声明顺序排列。
+	router      *router.Router            // 可选的跨节点选址组件。
+	settings    *config.Live[routeConfig] // 按来源服务和目标服务配置的路由策略。
+	owner       OwnerResolver             // 固定归属的权威查询，由启动层按需注入。
+	clients     *rpc.ClientCache          // 本机共享的远端连接，选到远端才使用。
+	seconds     atomic.Int64              // 自启动以来经过的真实秒数。
+	cancel      context.CancelFunc        // 取消节点唯一的回收协程。
+	wg          sync.WaitGroup            // 等待回收结束。
 }
 
 type serviceRuntime struct {
-	publisher event.Publisher // 可选的节点级消息发布入口。
-	runtime   *Runtime        // 所属节点。
-	name      string          // 服务作用域名称。
-	scope     *di.Container   // 仅用于启动装配。
-	limiter   *Limiter        // 本服务共享的执行和等待额度。
-	tables    []*table        // 每种执行组只登记一次。
-	gate      sync.RWMutex    // 准入使用非阻塞读锁，停服独占后不再开放。
-	started   bool            // 由应用按顺序调用启停钩子。
-	seal      sync.Once       // 多次停服只封闭一次。
-	done      chan struct{}   // 在途调用和维护操作已经结束。
+	spans     map[string]*actorSpans // 仅在启用执行组追踪时按成员类型预建共享描述。
+	publisher event.Publisher        // 可选的节点级消息发布入口。
+	runtime   *Runtime               // 所属节点。
+	name      string                 // 服务作用域名称。
+	scope     *di.Container          // 仅用于启动装配。
+	limiter   *Limiter               // 本服务共享的执行和等待额度。
+	tables    []*table               // 每种执行组只登记一次。
+	gate      sync.RWMutex           // 准入使用非阻塞读锁，停服独占后不再开放。
+	started   bool                   // 由应用按顺序调用启停钩子。
+	seal      sync.Once              // 多次停服只封闭一次。
+	done      chan struct{}          // 在途调用和维护操作已经结束。
 }
 
 // RouteInfo 只描述目标服务和默认策略。每次调用仍由 Router 从注册中心选择实际节点。
@@ -82,7 +106,15 @@ func (c *routeConfig) Validate() error {
 
 func (r *Runtime) Constructor(routes di.Optional[*router.Router], services di.Optional[app.Declarations],
 	clients di.Optional[*rpc.ClientCache], file di.Optional[*config.Config], owner di.Optional[OwnerResolver],
+	tracer di.Optional[tracing.Provider], observer di.Optional[DispatchObserver],
 ) error {
+	r.tracer, r.observer = tracer.Value, observer.Value
+	if r.tracer != nil {
+		level := r.tracer.Level()
+		r.traceGroups = level != tracing.Transport
+		r.traceEvents = level == tracing.Full
+		r.traceCalls = r.traceEvents || level == tracing.Actor
+	}
 	r.router = routes.Value
 	r.clients = clients.Value
 	r.owner = owner.Value

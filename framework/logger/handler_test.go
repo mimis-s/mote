@@ -5,9 +5,32 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
+
+func TestContextTraceIDs(t *testing.T) {
+	sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}})
+	ctx := trace.ContextWithSpanContext(context.Background(), sc)
+	for _, format := range []string{"text", "json"} {
+		var buf bytes.Buffer
+		out := &output{writer: &buf, stderr: &buf}
+		out.current.Store(&Config{Format: format})
+		log := slog.New(newHandler(out, false))
+		log.InfoContext(ctx, "test")
+		if !strings.Contains(buf.String(), sc.TraceID().String()) || !strings.Contains(buf.String(), sc.SpanID().String()) {
+			t.Fatal(buf.String())
+		}
+		buf.Reset()
+		log.Info("test")
+		if strings.Contains(buf.String(), "trace_id") {
+			t.Fatal(buf.String())
+		}
+	}
+}
 
 func TestTerminalLineColor(t *testing.T) {
 	var buf, stderr bytes.Buffer

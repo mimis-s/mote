@@ -13,14 +13,44 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/mimis-s/mote/framework/app"
+	"github.com/mimis-s/mote/framework/config"
 	"github.com/mimis-s/mote/framework/di"
 	"github.com/mimis-s/mote/framework/registry"
+	"github.com/mimis-s/mote/framework/tracing"
 	"github.com/mimis-s/mote/framework/transport/rpc/wire"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	health "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/test/bufconn"
 )
+
+type observeFunc func(Result)
+
+func (f observeFunc) ObserveRPC(r Result) { f(r) }
+
+func TestCacheObservation(t *testing.T) {
+	observed, previous := 0, 0
+	f := cacheFactory{policy: Policy{Observe: func(Result) { previous++ }}}
+	cache, err := f.Constructor(nil, di.Optional[*config.Live[Config]]{}, di.Optional[tracing.Provider]{}, di.Optional[ResultObserver]{Value: observeFunc(func(Result) { observed++ })})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	cache.policy.Observe(Result{Method: method})
+	if observed != 1 || previous != 1 {
+		t.Fatal(observed, previous)
+	}
+	client := new(Client)
+	client.inFlight.Add(3)
+	client.breakers.Store("open", &breaker{state: Open})
+	client.breakers.Store("probe", &breaker{state: HalfOpen})
+	cache.clients.Store(remoteNode, client)
+	stats := cache.Stats()
+	cache.clients.Delete(remoteNode)
+	if stats != (CacheStats{Targets: 1, InFlight: 3, Open: 1, HalfOpen: 1}) || cache.Stats() != (CacheStats{}) {
+		t.Fatal(stats)
+	}
+}
 
 type cacheNode struct {
 	scope *di.Container // 验证应用实际装配的缓存。

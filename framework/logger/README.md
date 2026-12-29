@@ -232,9 +232,9 @@ logger:
 
 [![Logger 运行状态示例，player-03 队列已满，player-02 使用率达到 85%](grafana-logger.svg)](grafana-logger.svg)
 
-**当前只提供 `root.Stats()` 快照。** 上图是面板示意。以下指标名和查询供后续 Metrics 接入 Prometheus 时使用，当前没有暴露采集端点。共享同一个 Logger 的服务只采集一次。队列长度不含 Worker 已取出的批次，同步实例的容量为 0。
+启用 [Metrics](../../plugins/prommetrics/README.md) 后，Prometheus 可通过 `/metrics` 抓取以下 `root.Stats()` 指标。上图为面板示意。共享同一个 Logger 的服务只采集一次。队列长度不含 Worker 已取出的批次，同步实例的容量为 0。
 
-| `Stats()` 字段 | 建议指标名 | 类型与含义 |
+| `Stats()` 字段 | 指标名 | 类型与含义 |
 | --- | --- | --- |
 | `QueueSize` | `mote_logger_queue_size` | Gauge，当前排队条数 |
 | `QueueCapacity` | `mote_logger_queue_capacity` | Gauge，队列总容量 |

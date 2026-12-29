@@ -7,6 +7,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // 每个派生日志只保存不可变的固定字段。切换格式时无需重建业务侧持有的 Logger。
@@ -32,7 +34,12 @@ func (h *handler) Enabled(_ context.Context, level slog.Level) bool {
 	return !h.out.closed.Load() && level >= h.out.current.Load().Level
 }
 
-func (h *handler) Handle(_ context.Context, r slog.Record) error {
+func (h *handler) Handle(ctx context.Context, r slog.Record) error {
+	// 仅关联带有效链路的上下文日志，异步队列仍然只保存格式化后的内容。
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		r = r.Clone()
+		r.AddAttrs(slog.String("trace_id", sc.TraceID().String()), slog.String("span_id", sc.SpanID().String()))
+	}
 	cfg := h.out.current.Load()
 	level := priorityOf(r.Level)
 	b := buffers.Get().(*bytes.Buffer)

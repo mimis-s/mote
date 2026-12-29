@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mimis-s/mote/framework/tracing"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -152,12 +154,14 @@ func (c *Client) Stats(method string) Stats {
 }
 
 type attempt struct {
-	result   Result    // 最终上报的结果。
-	start    time.Time // 计时包含本地准入。
-	meter    *metrics  // 方法独立统计。
-	b        *breaker  // 目标熔断器。
-	epoch    uint64    // 准入时的熔断周期。
-	admitted bool      // 已占用探测资格或正常通过。
+	span     trace.Span // 一元调用或受管流的追踪记录，随最终结果结束。
+	result   Result     // 最终上报的结果。
+	start    time.Time  // 计时包含本地准入。
+	meter    *metrics   // 方法独立统计。
+	b        *breaker   // 目标熔断器。
+	epoch    uint64     // 准入时的熔断周期。
+	admitted bool       // 已占用探测资格或正常通过。
+	phase    rpcPhase   // 客户端实际到达的阶段，零值为本地准入。
 }
 
 func (c *Client) begin(ctx context.Context, method string, a *attempt) error {
@@ -208,6 +212,9 @@ func (c *Client) finish(a *attempt, stage Stage, o outcome, err error) error {
 	if a.admitted {
 		a.b.record(a.epoch, time.Now(), o, err, false)
 	}
+	if a.span != nil {
+		finishRPC(a.span, stage, a.phase, err)
+	}
 	if observe := c.policy.Observe; observe != nil {
 		a.result.Stage, a.result.Err, a.result.Duration = stage, err, time.Since(a.start)
 		observe(a.result)
@@ -220,6 +227,9 @@ func (c *Client) finish(a *attempt, stage Stage, o outcome, err error) error {
 
 func (c *Client) unary(parent context.Context, method string, req, reply any, cc *grpc.ClientConn, next grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 	var a attempt
+	if tr := c.policy.Tracer; tr != nil {
+		parent, a.span = tracing.StartTransport(parent, tr, "", method, trace.SpanKindClient)
+	}
 	if err := c.begin(parent, method, &a); err != nil {
 		return err
 	}
@@ -243,6 +253,7 @@ func (c *Client) unary(parent context.Context, method string, req, reply any, cc
 	var err error
 	func() {
 		defer c.inFlight.Add(-1)
+		a.phase = preparePhase
 		ctx, err = c.outgoing(ctx)
 		if err != nil {
 			return
@@ -252,6 +263,7 @@ func (c *Client) unary(parent context.Context, method string, req, reply any, cc
 		}
 		deadline, _ := ctx.Deadline()
 		remaining := time.Until(deadline)
+		a.phase = invokePhase
 		err = next(ctx, method, req, reply, cc, opts...)
 		stage, o = classify(err)
 		if parent.Err() == context.Canceled || (status.Code(err) == codes.DeadlineExceeded && remaining < time.Millisecond) {
@@ -270,18 +282,24 @@ func (c *Client) stream(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.Cli
 		return nil, &deliveryError{NotExecuted, errors.New("rpc: use OpenPush for managed streams")}
 	}
 	a := new(attempt)
+	if tr := c.policy.Tracer; tr != nil {
+		ctx, a.span = tracing.StartTransport(ctx, tr, "", method, trace.SpanKindClient)
+	}
 	if err := c.begin(ctx, method, a); err != nil {
 		return nil, err
 	}
+	a.phase = preparePhase
 	ctx, err := c.outgoing(ctx)
 	if err != nil {
 		return nil, c.finish(a, NotExecuted, ignored, err)
 	}
+	a.phase = openStreamPhase
 	s, err := next(ctx, desc, cc, method, opts...)
 	if err != nil {
 		stage, o := classify(err)
 		return nil, c.finish(a, stage, o, err)
 	}
+	a.phase = streamPhase
 	*slot = a
 	return s, nil
 }

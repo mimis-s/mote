@@ -206,6 +206,8 @@ push.Flush() // 本轮 Tick 结束时标记尾批，可选。
 
 `Client.RouteLoad(方法全名)` 供 [Router](../../router/README.md) 读取本客户端的一元调用在途总量和指定方法的可用性。冷却到期后允许参与选址，实际调用才争取半开探测资格。仅当客户端在发送前因熔断、并发额度或关闭而拒绝时，`CanReroute` 才对本次 RPC 的原始错误返回真。
 
+启用 [Tracing](../../../plugins/oteltracing/README.md#rpc-错误定位) 后，可在同一条链路查看本次调用的投递结果、失败阶段和 gRPC 状态码。
+
 `Client.Stats(方法全名)` 返回熔断状态、切换次数、在途量、投递阶段和拒绝计数。`Push.Stats()` 查看队列占用、在途批次、过期和缺口。通过 `Policy.OnStateChange` 和两个 `Observe` 回调接入日志和耗时分布。回调需并发安全，避免阻塞热路径。
 
 ### 断线与积压回归
