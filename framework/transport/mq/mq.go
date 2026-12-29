@@ -14,6 +14,7 @@ import (
 
 	"github.com/mimis-s/mote/framework/actor"
 	"github.com/mimis-s/mote/framework/app"
+	"github.com/mimis-s/mote/framework/clock"
 	"github.com/mimis-s/mote/framework/config"
 	"github.com/mimis-s/mote/framework/di"
 	"github.com/mimis-s/mote/framework/event"
@@ -96,7 +97,8 @@ type factory struct {
 
 // Register 在节点上调用一次。可选的配置文件 mq 段覆盖传入的默认值。
 func Register(b *app.Builder, cfg Config) {
-	b.Add(di.SingleProvide(factory{cfg}), di.SingleProvide(senderFactory{}), di.SingleProvide(statsFactory{}))
+	b.Add(di.SingleProvide(factory{cfg}), di.SingleProvide(senderFactory{}), di.SingleProvide(statsFactory{}),
+		di.Bind[clock.Notifier, *client]())
 }
 
 func (f factory) Constructor(mode app.Mode, r *actor.Runtime, file di.Optional[*config.Config], gateway di.Optional[GatewayDispatch], tr di.Optional[tracing.Provider]) (*client, error) {

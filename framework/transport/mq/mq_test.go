@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/mimis-s/mote/framework/event"
 	"github.com/mimis-s/mote/framework/router"
 	"github.com/mimis-s/mote/framework/tracing"
+	"github.com/mimis-s/mote/internal/testkit"
 	"github.com/mimis-s/mote/plugins/oteltracing"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -30,34 +30,6 @@ func must(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-// 只绑定本机随机端口，独立存储目录不会接触开发环境的 NATS。
-func testServer(t *testing.T) string {
-	t.Helper()
-	exe, err := exec.LookPath("nats-server")
-	if err != nil {
-		t.Skip("集成测试需要 nats-server")
-	}
-	dir := t.TempDir()
-	cmd := exec.Command(exe, "-js", "-a", "127.0.0.1", "-p", "-1", "-sd", dir, "--ports_file_dir", dir)
-	must(t, cmd.Start())
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		files, _ := filepath.Glob(filepath.Join(dir, "*.ports"))
-		if len(files) == 0 {
-			continue
-		}
-		data, _ := os.ReadFile(files[0])
-		var ports struct {
-			Nats []string `json:"nats"` // 由 NATS 服务端分配的地址。
-		}
-		if json.Unmarshal(data, &ports) == nil && len(ports.Nats) > 0 {
-			return ports.Nats[0]
-		}
-	}
-	t.Fatal("等待 NATS 端口超时")
-	return ""
 }
 
 type opened struct {
@@ -214,7 +186,7 @@ func TestForceSampleActorEvent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "trace.jsonl")
 	zero := 0.0
 	oteltracing.Register(b, oteltracing.Config{TraceFile: path, SampleRatio: &zero})
-	Register(b, Config{URL: testServer(t), Namespace: "mote.force", Workers: 1})
+	Register(b, Config{URL: testkit.NATS(t), Namespace: "mote.force", Workers: 1})
 	a, err := b.Build()
 	must(t, err)
 	ctx := context.Background()
@@ -271,7 +243,7 @@ func TestNATSUnsampledTracePropagation(t *testing.T) {
 	must(t, err)
 	sc := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceState: state})
 	delivered := make(chan trace.SpanContext, 2)
-	a, s, _ := setup(t, testServer(t), app.Cluster, []string{"gateway"}, func(ctx context.Context, _ actor.EventRoute, _ event.Message) error {
+	a, s, _ := setup(t, testkit.NATS(t), app.Cluster, []string{"gateway"}, func(ctx context.Context, _ actor.EventRoute, _ event.Message) error {
 		delivered <- trace.SpanContextFromContext(ctx)
 		return nil
 	}, di.Supply[tracing.Provider](tr))
@@ -302,7 +274,7 @@ func TestNATSTracing(t *testing.T) {
 	tp := sdk.NewTracerProvider(sdk.WithSpanProcessor(recorder))
 	defer tp.Shutdown(context.Background())
 	tr := oteltracing.Wrap(tp.Tracer("test"), tracing.Group)
-	url := testServer(t)
+	url := testkit.NATS(t)
 	a, s, out := setup(t, url, app.Standalone, nil, nil, di.Supply[tracing.Provider](tr))
 	ctx := context.Background()
 	must(t, a.Start(ctx))
@@ -361,7 +333,7 @@ func TestNATSTracing(t *testing.T) {
 }
 
 func TestNATSConsumerConflict(t *testing.T) {
-	url := testServer(t)
+	url := testkit.NATS(t)
 	ctx := context.Background()
 	nc, err := nats.Connect(url)
 	must(t, err)
@@ -385,7 +357,7 @@ func TestNATSConsumerConflict(t *testing.T) {
 }
 
 func TestNATSDelivery(t *testing.T) {
-	url := testServer(t)
+	url := testkit.NATS(t)
 	a, s, out := setup(t, url, app.Standalone, nil, nil)
 	ctx := context.Background()
 	must(t, a.Start(ctx))
@@ -461,7 +433,7 @@ func TestNATSDelivery(t *testing.T) {
 }
 
 func TestNATSSharedConsumer(t *testing.T) {
-	url := testServer(t)
+	url := testkit.NATS(t)
 	ctx := context.Background()
 	a, s, one := setup(t, url, app.Cluster, []string{"rank"}, nil)
 	b, _, two := setup(t, url, app.Cluster, []string{"rank"}, nil)
@@ -489,7 +461,7 @@ func TestNATSSharedConsumer(t *testing.T) {
 }
 
 func TestNATSStopService(t *testing.T) {
-	url := testServer(t)
+	url := testkit.NATS(t)
 	ctx := context.Background()
 	a, s, out := setup(t, url, app.Standalone, nil, nil)
 	must(t, a.Start(ctx))
@@ -508,7 +480,7 @@ func TestNATSStopService(t *testing.T) {
 }
 
 func TestNATSGatewayOnly(t *testing.T) {
-	url := testServer(t)
+	url := testkit.NATS(t)
 	ctx := context.Background()
 	a, s, _ := setup(t, url, app.Cluster, []string{"player"}, nil)
 	must(t, a.Start(ctx))

@@ -79,6 +79,7 @@ mq:
   global_age: 168h
 ```
 
+- 同时登记[集群游戏时钟](../../clock/README.md#变更广播)时，`<namespace>.clock.revision` 用于 Core NATS 广播。该主题只传版本号，不进入 JetStream 或 Actor 邮箱，不计入业务消息统计。
 - 命名空间按环境和集群隔离。Subject 为 `<namespace>.<global|target>.<normal|reliable>.<事件名>`，玩家编号在信封中。只有可靠消息写入业务流。
 - `mote-default_GLOBAL` 使用 Limits，默认保留 7 天。每个服务共享一个 `service_<服务名>` 消费者。落后超过保留期会丢失历史消息。已有 Consumer 过滤条件冲突时启动失败，先协调消费进度和配置迁移，避免滚动更新覆盖其他节点的订阅。
 - `mote-default_TARGET` 使用 WorkQueue 和 `gateway` 消费者。单个节点为每个持久消费者启动 `workers` 个拉取任务，`max_pending` 在同一消费者的所有节点间共享。

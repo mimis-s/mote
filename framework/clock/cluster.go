@@ -16,13 +16,14 @@ import (
 type Options struct {
 	PollInterval time.Duration  // 校准周期，默认 5 秒，调时提前两个周期提交。
 	AllowChanges bool           // 仅受信任的管理节点允许提交调时，默认只读。
-	Notifier     Notifier       // 可选的变更广播，未接入时只轮询。
+	Notifier     Notifier       // 优先使用显式广播器，其次由 DI 注入，缺省只轮询。
 	OnChange     func(Snapshot) // 新版本生效后在后台串行调用，适合通知调度器。
 	Logger       *slog.Logger   // 可选日志，默认使用 slog.Default。
 }
 
 // Cluster 持有进程内共享时钟和管理权限。业务通过 GameClock 读取。
 type Cluster struct {
+	bus     Notifier                 // 启动时选定的变更广播器，停止前保持不变。
 	store   Store                    // 共享快照的权威存储。
 	opts    Options                  // 启动时确定的同步参数。
 	current atomic.Pointer[timeline] // 业务读取路径只访问本地快照。
@@ -62,11 +63,15 @@ type clusterFactory struct {
 }
 
 type managedClock struct {
-	*Cluster // 接入应用启停，业务通过 viewFactory 取得独立的只读视图。
+	notifier Notifier // 节点提供的可选广播器。
+	*Cluster          // 接入应用启停，业务通过 viewFactory 取得独立的只读视图。
 }
 
-func (f clusterFactory) Constructor() (*managedClock, error) { return &managedClock{f.cluster}, nil }
-func (*managedClock) Init(context.Context) error             { return nil }
+func (f clusterFactory) Constructor(bus di.Optional[Notifier]) (*managedClock, error) {
+	return &managedClock{Cluster: f.cluster, notifier: bus.Value}, nil
+}
+func (m *managedClock) Start(ctx context.Context) error { return m.start(ctx, m.notifier) }
+func (*managedClock) Init(context.Context) error        { return nil }
 
 type viewFactory struct{}
 
@@ -175,7 +180,9 @@ func (c *Cluster) checkTime() error {
 }
 
 // Start 先订阅再读库，启动期间收到的通知由后台循环合并处理。
-func (c *Cluster) Start(ctx context.Context) error {
+func (c *Cluster) Start(ctx context.Context) error { return c.start(ctx, nil) }
+
+func (c *Cluster) start(ctx context.Context, bus Notifier) error {
 	c.life.Lock()
 	defer c.life.Unlock()
 	if c.run != nil {
@@ -183,7 +190,10 @@ func (c *Cluster) Start(ctx context.Context) error {
 	}
 	run, cancel := context.WithCancel(context.Background())
 	var unsubscribe func()
-	if bus := c.opts.Notifier; bus != nil {
+	if c.opts.Notifier != nil {
+		bus = c.opts.Notifier
+	}
+	if bus != nil {
 		var err error
 		stop := context.AfterFunc(ctx, cancel)
 		unsubscribe, err = bus.Subscribe(run, func(s Snapshot) {
@@ -209,6 +219,7 @@ func (c *Cluster) Start(ctx context.Context) error {
 		}
 		return err
 	}
+	c.bus = bus
 	c.run, c.cancel, c.done = run, cancel, make(chan struct{})
 	initial := c.load()
 	go func() {
@@ -346,7 +357,7 @@ func (c *Cluster) change(ctx context.Context, revision uint64, edit func(*Anchor
 	if err := c.install(s); err != nil && !errors.Is(err, ErrConflict) {
 		return err
 	}
-	if bus := c.opts.Notifier; bus != nil {
+	if bus := c.bus; bus != nil {
 		if err := bus.Publish(ctx, s); err != nil {
 			c.opts.Logger.Warn("游戏时钟已保存，广播失败", "revision", s.Revision, "error", err)
 		}

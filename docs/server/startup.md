@@ -4,6 +4,8 @@
 
 **以下为设计草案。** 节点和服务的启停、[发号与服务发现](../../framework/registry/README.md#启停和故障处理)、[Actor 装配](../../framework/actor/README.md#注册与激活)已经实现。`mote start` 命令入口和业务准入仍在规划中。各包用法见[已实现的组件](../../README.md#已实现的组件)。
 
+应用进程可直接调用 [`a.RunWithSignals(ctx)`](../../framework/app/README.md#启动方式) 接管中断信号和 SIGTERM。已有信号处理逻辑的进程沿用 `a.Run(ctx)`。
+
 ## 一个进程，一个节点
 
 ```sh

@@ -37,7 +37,7 @@ type Store interface {
 	CompareAndSwap(ctx context.Context, revision uint64, next Snapshot) error
 }
 
-// Notifier 预留给跨进程广播。每个节点都应收到通知，不能在节点间分摊消费。
+// Notifier 广播时钟变更，订阅回调只需提供 Revision。每个节点都应收到通知，不能在节点间分摊消费。
 // 通知只用于唤醒校准，丢失、乱序和重复不影响 Redis 中的计划。
 type Notifier interface {
 	Publish(context.Context, Snapshot) error

@@ -10,7 +10,7 @@ Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新�
 
 ## 一个节点如何运行
 
-使用 [app.Builder](framework/app/README.md#用-builder-构建节点) 时，`Build()` 先完成 DI 构建，`Run(ctx)` 再接管和启动组件。下图展示已有容器通过 `app.New(node).Run(ctx)` 启动的流程。
+使用 [app.Builder](framework/app/README.md#用-builder-构建节点) 时，`Build()` 先完成 DI 构建，进程入口用 `RunWithSignals(ctx)` 接管系统信号并启动组件。自行管理信号时仍可用 `Run(ctx)`。下图展示已有容器通过 `app.New(node).Run(ctx)` 启动的流程。
 
 ```mermaid
 sequenceDiagram
@@ -63,6 +63,13 @@ sequenceDiagram
 | 为什么这样设计 | [服务端设计问答](docs/server/summary.md) |
 
 使用 Go 1.22 或更高版本，在仓库根目录运行 `go test ./...`。并发检查用 `go test -race ./...`。
+
+## 框架集成测试
+
+将支持 JetStream 的 `nats-server` 放进 PATH，执行 `go test -count=1 -v ./tests/integration`。测试自动启动本机随机端口的 NATS 和内存 Redis 模拟服务 miniredis。缺少 `nats-server` 时相关用例会跳过。
+
+- [双模式调用](tests/integration/node_test.go)使用相同的背包协议和服务声明。单点验证本地调用，集群启动独立 Player 进程，验证服务发现、gRPC、连续请求的实例状态、可靠事件、信号停服和节点撤下。
+- [时钟广播](tests/integration/clock_test.go)验证多节点广播、命名空间隔离、漏收轮询恢复和版本校验。
 
 ## 游戏设计与规划
 

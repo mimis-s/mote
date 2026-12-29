@@ -88,7 +88,8 @@ func runNode(ctx context.Context, args []string) error {
 
 ## 启动方式
 
-- **进程托管**　调用 `a.Run(ctx)` 启动组件并阻塞等待。取消运行上下文或从外部停止应用后返回。`Run` 只能调用一次。
+- **进程入口**　在 `Build()` 成功后调用 `return a.RunWithSignals(ctx)`。它在启动前订阅 `os.Interrupt` 和 `SIGTERM`，运行期间收到信号或父上下文取消时，按已有流程撤下目录、排空、停止并释放资源。启动过程中被取消则执行启动回滚。函数返回时解除信号订阅。
+- **自行托管信号**　使用 `a.Run(ctx)`，由调用方取消上下文或从外部停止应用。两个入口共用同一次运行机会，每个应用只调用其中一个。
 - **已有容器**　仍可通过 `app.New(node)` 接入。此时由 `Start` 或 `Run` 触发 DI 构建，启动前容器归调用方管理。
 - **手动控制**　`a.Start(ctx)` 成功后可以工作。`a.StopService(ctx, "player")` 只停玩家服务，`a.Stop(ctx)` 停止剩余服务和节点。应用接管后统一通过应用关闭。
 

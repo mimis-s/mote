@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mimis-s/mote/framework/di"
@@ -75,6 +78,14 @@ func (a *Application) IsReady() bool {
 
 // Ready 在所有组件启动成功后关闭。启动失败时调用方应读取 Run 的错误。
 func (a *Application) Ready() <-chan struct{} { return a.ready }
+
+// RunWithSignals 供进程入口使用，收到 Ctrl+C 或 SIGTERM 后沿用 Run 的停服流程。
+// 嵌入式应用或自行管理系统信号的程序可直接调用 Run。
+func (a *Application) RunWithSignals(ctx context.Context) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return a.Run(ctx)
+}
 
 // Run 只可执行一次。运行上下文取消后开始停服，清理使用独立的超时预算。
 func (a *Application) Run(ctx context.Context) error {

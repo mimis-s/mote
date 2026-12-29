@@ -99,7 +99,7 @@ mote/
 │       └── overlays/test/           # 多 Pod、MongoDB 副本集、MQ 联调
 └── tests/
     ├── fixtures/proto/              # 双端共享二进制样例
-    ├── integration/                 # 双模式业务契约、数据库、回放
+    ├── integration/                 # 已覆盖双模式 Actor 调用、可靠事件与时钟广播，后续补充业务契约和回放
     └── cluster/                     # 跨节点、重投、租约和故障恢复
 ```
 

@@ -46,7 +46,7 @@ control.Resume() // 首次恢复以 1 倍速运行。
 
 ## 集群同步
 
-同一游戏环境的 Pod 共用 Redis 中的一份 [Snapshot](snapshot.go)。每个 Pod 只在启动、校准和管理操作时访问 Redis，业务调用 `GameClock.Now()` 始终在本地计算。时钟与 Registry 的后端选择互相独立，无需 MongoDB。MQ 仅预留 `Notifier` 接口。
+同一游戏环境的 Pod 共用 Redis 中的一份 [Snapshot](snapshot.go)。每个 Pod 只在启动、校准和管理操作时访问 Redis，业务调用 `GameClock.Now()` 始终在本地计算。时钟与 Registry 的后端选择互相独立，无需 MongoDB。同时注册 [MQ](../transport/mq/README.md) 时，DI 自动提供 `clock.Notifier`，复用节点的 NATS 连接。
 
 ### 首次建档
 
@@ -84,6 +84,14 @@ return node.Run(ctx)
 
 `Register` 在根容器登记同步任务与只读接口。业务仍注入 `clock.GameClock`，构造阶段只保存引用，从组件 `Start` 起读取。首次加载失败时应用回滚，停服时取消后台同步。不要同时登记单点时钟。
 
+### 变更广播
+
+已使用 `mq.Register(b, mq.Config{})` 的节点只需调用一次 `shared.Register(b)`，两者顺序不限。启用 MQ 时先启动连接，再订阅 `<mq.namespace>.clock.revision` 并读取初始计划。停服时先退订时钟，再关闭连接。使用同一计划的节点应配置相同的 Redis 键、MQ 命名空间和轮询周期。
+
+管理端成功提交后，通过 Core NATS 向每个在线节点广播版本号。收到更高版本会唤醒后台校准，合并重复刷新，从 Redis 读取完整计划。广播不会改变计划生效时间。漏收或发布失败时仍按轮询周期恢复。广播属于基础设施通知，无需声明 Actor 或业务事件。
+
+显式指定的 `Options.Notifier` 优先。没有广播器时只轮询。直接调用 `shared.Start(ctx)` 不经过 DI，只使用显式传入的广播器。
+
 ### 管理端调时
 
 管理端用 `clock.Options{AllowChanges: true}` 创建并启动自己的 `shared`。先读取计划，提交时带上操作人看到的版本。
@@ -100,7 +108,7 @@ return shared.Advance(ctx, revision, 24*time.Hour)
 
 1. 管理端默认提前两个轮询周期提交计划。默认 `PollInterval` 为 5 秒，即提前 10 秒。所有节点应配置相同周期，并保持机器时钟同步。
 2. Redis Lua 原子比较版本并提交。版本不匹配返回 `ErrConflict`，已有待生效计划返回 `ErrPending`。提交超时后先核对快照，重试时沿用原版本，直接拿新版本重试会再次快进。
-3. 各节点加载当前锚点和下一锚点，在本地按生效时刻切换。重启时能恢复待生效计划、暂停点和恢复倍率。后续可接入广播来唤醒校准，丢失通知时仍靠轮询恢复。
+3. 各节点加载当前锚点和下一锚点，在本地按生效时刻切换。重启时能恢复待生效计划、暂停点和恢复倍率。收到广播后提前加载计划，漏收时由轮询恢复。
 4. 可通过 `Options.OnChange` 在后台接收生效通知。回调应快速返回，例如唤醒调度器。首次加载已生效状态时不补发，断线期间的多个版本可能合并，不能依赖它逐笔发奖。
 
 ### 断线与恢复
