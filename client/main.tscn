@@ -1,0 +1,319 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://main.gd" id="1"]
+[ext_resource type="Script" path="res://net/gateway.gd" id="2"]
+[ext_resource type="Script" path="res://arena.gd" id="3"]
+
+[ext_resource type="Script" path="res://backdrop.gd" id="4"]
+
+[sub_resource type="SystemFont" id="Font"]
+font_names = PackedStringArray("Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei")
+
+[node name="Main" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1")
+
+[node name="Gateway" type="Node" parent="."]
+script = ExtResource("2")
+
+[node name="Backdrop" type="Node2D" parent="."]
+scale = Vector2(3, 3)
+script = ExtResource("4")
+
+[node name="Arena" type="Node2D" parent="."]
+scale = Vector2(3, 3)
+script = ExtResource("3")
+
+[node name="Header" type="ColorRect" parent="."]
+layout_mode = 0
+offset_left = 0.0
+offset_top = 0.0
+offset_right = 1152.0
+offset_bottom = 68.0
+color = Color(0.047, 0.102, 0.149, 1)
+mouse_filter = 2
+
+[node name="Edge" type="ColorRect" parent="."]
+layout_mode = 0
+offset_left = 0.0
+offset_top = 67.0
+offset_right = 1152.0
+offset_bottom = 68.0
+color = Color(0.64, 0.83, 0.85, 0.32)
+mouse_filter = 2
+
+[node name="Brand" type="Label" parent="."]
+layout_mode = 0
+offset_left = 38.0
+offset_top = 0.0
+offset_right = 221.0
+offset_bottom = 68.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 24
+text = "◆  M O T E"
+theme_override_colors/font_color = Color(1, 0.79, 0.44, 1)
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Title" type="Label" parent="."]
+layout_mode = 0
+offset_left = 213.0
+offset_top = 0.0
+offset_right = 383.0
+offset_bottom = 68.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 20
+text = "雾 林 试 炼"
+theme_override_colors/font_color = Color(0.96, 0.95, 0.85, 1)
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Account" type="Label" parent="."]
+layout_mode = 0
+offset_left = 415.0
+offset_top = 0.0
+offset_right = 972.0
+offset_bottom = 68.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 16
+text = "尚未登录"
+theme_override_colors/font_color = Color(0.63, 0.77, 0.79, 1)
+horizontal_alignment = 2
+vertical_alignment = 1
+
+[node name="Status" type="Label" parent="."]
+layout_mode = 0
+offset_left = 978.0
+offset_top = 0.0
+offset_right = 1108.0
+offset_bottom = 68.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 16
+text = "●  离线"
+theme_override_colors/font_color = Color(0.63, 0.77, 0.79, 1)
+horizontal_alignment = 2
+vertical_alignment = 1
+
+[node name="Hero" type="Label" parent="."]
+layout_mode = 0
+offset_left = 46.0
+offset_top = 91.0
+offset_right = 186.0
+offset_bottom = 124.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 20
+text = "旅人"
+theme_override_colors/font_color = Color(0.96, 0.95, 0.85, 1)
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="HeroHP" type="Label" parent="."]
+layout_mode = 0
+offset_left = 195.0
+offset_top = 91.0
+offset_right = 328.0
+offset_bottom = 124.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 17
+text = "100 / 100"
+theme_override_colors/font_color = Color(0.45, 0.94, 0.77, 1)
+horizontal_alignment = 2
+vertical_alignment = 1
+
+[node name="Monster" type="Label" parent="."]
+layout_mode = 0
+offset_left = 824.0
+offset_top = 91.0
+offset_right = 984.0
+offset_bottom = 124.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 20
+text = "暮色角兽"
+theme_override_colors/font_color = Color(0.96, 0.95, 0.85, 1)
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="EnemyHP" type="Label" parent="."]
+layout_mode = 0
+offset_left = 986.0
+offset_top = 91.0
+offset_right = 1106.0
+offset_bottom = 124.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 17
+text = "60 / 60"
+theme_override_colors/font_color = Color(1, 0.79, 0.44, 1)
+horizontal_alignment = 2
+vertical_alignment = 1
+
+[node name="HeroBarBack" type="ColorRect" parent="."]
+layout_mode = 0
+offset_left = 44.0
+offset_top = 131.0
+offset_right = 330.0
+offset_bottom = 145.0
+color = Color(0.047, 0.102, 0.149, 1)
+mouse_filter = 2
+
+[node name="HeroBar" type="ColorRect" parent="."]
+layout_mode = 0
+offset_left = 46.0
+offset_top = 133.0
+offset_right = 328.0
+offset_bottom = 143.0
+color = Color(0.45, 0.94, 0.77, 1)
+mouse_filter = 2
+
+[node name="EnemyBarBack" type="ColorRect" parent="."]
+layout_mode = 0
+offset_left = 822.0
+offset_top = 131.0
+offset_right = 1108.0
+offset_bottom = 145.0
+color = Color(0.047, 0.102, 0.149, 1)
+mouse_filter = 2
+
+[node name="EnemyBar" type="ColorRect" parent="."]
+layout_mode = 0
+offset_left = 824.0
+offset_top = 133.0
+offset_right = 1106.0
+offset_bottom = 143.0
+color = Color(1, 0.79, 0.44, 1)
+mouse_filter = 2
+
+[node name="Round" type="Label" parent="."]
+layout_mode = 0
+offset_left = 406.0
+offset_top = 94.0
+offset_right = 746.0
+offset_bottom = 126.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 17
+text = "第 01 关"
+theme_override_colors/font_color = Color(1, 0.79, 0.44, 1)
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="StageName" type="Label" parent="."]
+layout_mode = 0
+offset_left = 385.0
+offset_top = 127.0
+offset_right = 767.0
+offset_bottom = 178.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 32
+theme_override_colors/font_shadow_color = Color(0.05, 0.11, 0.16, 0.9)
+theme_override_constants/shadow_offset_y = 2
+text = "雾松林地"
+theme_override_colors/font_color = Color(0.96, 0.95, 0.85, 1)
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="MessageBackground" type="ColorRect" parent="."]
+layout_mode = 0
+offset_left = 0.0
+offset_top = 459.0
+offset_right = 1152.0
+offset_bottom = 516.0
+color = Color(0.05, 0.11, 0.15, 0.8)
+mouse_filter = 2
+
+[node name="Notice" type="Label" parent="."]
+layout_mode = 0
+offset_left = 24.0
+offset_top = 459.0
+offset_right = 1128.0
+offset_bottom = 516.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 19
+text = "选择关卡，登录后开始挑战"
+theme_override_colors/font_color = Color(0.96, 0.95, 0.85, 1)
+horizontal_alignment = 1
+vertical_alignment = 1
+
+[node name="Toolbar" type="ColorRect" parent="."]
+layout_mode = 0
+offset_left = 0.0
+offset_top = 516.0
+offset_right = 1152.0
+offset_bottom = 648.0
+color = Color(0.047, 0.102, 0.149, 1)
+mouse_filter = 2
+
+[node name="Line" type="ColorRect" parent="."]
+layout_mode = 0
+offset_left = 0.0
+offset_top = 516.0
+offset_right = 1152.0
+offset_bottom = 517.0
+color = Color(0.26, 0.39, 0.42, 1)
+mouse_filter = 2
+
+[node name="Path" type="Label" parent="."]
+layout_mode = 0
+offset_left = 42.0
+offset_top = 550.0
+offset_right = 142.0
+offset_bottom = 612.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 16
+text = "选择关卡"
+theme_override_colors/font_color = Color(0.63, 0.77, 0.79, 1)
+horizontal_alignment = 0
+vertical_alignment = 1
+
+[node name="Stage1" type="Button" parent="."]
+layout_mode = 0
+offset_left = 146.0
+offset_top = 550.0
+offset_right = 294.0
+offset_bottom = 612.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 19
+text = "01   林地"
+
+[node name="Stage2" type="Button" parent="."]
+layout_mode = 0
+offset_left = 306.0
+offset_top = 550.0
+offset_right = 454.0
+offset_bottom = 612.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 19
+text = "02   溪谷"
+
+[node name="Stage3" type="Button" parent="."]
+layout_mode = 0
+offset_left = 466.0
+offset_top = 550.0
+offset_right = 614.0
+offset_bottom = 612.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 19
+text = "03   遗迹"
+
+[node name="Replay" type="Button" parent="."]
+layout_mode = 0
+offset_left = 691.0
+offset_top = 550.0
+offset_right = 857.0
+offset_bottom = 612.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 19
+text = "回看本局"
+
+[node name="Action" type="Button" parent="."]
+layout_mode = 0
+offset_left = 874.0
+offset_top = 550.0
+offset_right = 1108.0
+offset_bottom = 612.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 19
+text = "游客登录"

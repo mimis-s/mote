@@ -26,7 +26,7 @@ message ServerEnvelope {
 message GuestLogin {}
 
 message GuestProfile {
-  string player_id = 1; // 十进制，避免浏览器整数精度损失。
+  string player_id = 1; // 十进制字符串，保持跨端编号精度。
   int32 attack = 2;
 }
 

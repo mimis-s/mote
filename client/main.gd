@@ -1,0 +1,168 @@
+extends Control
+
+const PLACES := ["雾松林地", "静水溪谷", "赤岩遗迹"]
+const FOES := ["暮色角兽", "潮汐角兽", "熔岩角兽"]
+const GOLD := Color("ffcb77")
+const MINT := Color("78ebca")
+
+@onready var gateway := $Gateway  # 当前连接及请求的唯一持有者。
+@onready var arena := $Arena  # 本地战斗表现。
+@onready var stages := [$Stage1, $Stage2, $Stage3]  # 关卡选择按钮。
+
+var stage := 1  # 当前选中的关卡。
+var last_battle := {}  # 仅保留本次会话中最近一次挑战的结果。
+var busy := false  # 等待响应或播放战斗时禁止重复提交。
+var playback := 0  # 切换会话时作废尚未结束的播放。
+
+
+func _ready() -> void:
+	for i in range(stages.size()):
+		stages[i].pressed.connect(_select.bind(i + 1))
+	$Action.pressed.connect(_action)
+	$Replay.pressed.connect(_play.bind(true))
+	gateway.logged_in.connect(_logged_in)
+	gateway.battle_received.connect(_battle_received)
+	gateway.failed.connect(_failed)
+	_select(1)
+
+
+func _skin(button: Button, primary: bool, selected := false) -> void:
+	var fill := GOLD if primary else Color("203850")
+	var edge := GOLD if selected or primary else Color("3b566b")
+	if selected:
+		fill = Color("433a32")
+	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+		var style := StyleBoxFlat.new()
+		style.bg_color = fill
+		style.border_color = edge
+		style.set_border_width_all(2)
+		style.set_corner_radius_all(6)
+		match state:
+			"hover": style.bg_color = fill.lightened(.12)
+			"pressed": style.bg_color = fill.darkened(.16)
+			"disabled":
+				style.bg_color = fill.darkened(.45)
+				style.border_color = edge.darkened(.5)
+			"focus":
+				style.draw_center = false
+				style.border_color = MINT
+		button.add_theme_stylebox_override(state, style)
+	var ink := Color("162333") if primary else (GOLD if selected else Color("ebefeb"))
+	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		button.add_theme_color_override(state, ink)
+	button.add_theme_color_override("font_disabled_color", Color("78919c") if not primary else Color("141c27"))
+
+
+func _controls(locked: bool) -> void:
+	busy = locked
+	$Action.disabled = locked
+	$Replay.disabled = locked or last_battle.is_empty()
+	for button in stages:
+		button.disabled = locked
+
+
+func _select(number: int) -> void:
+	if busy:
+		return
+	stage = number
+	$Backdrop.stage = stage
+	arena.stage = stage
+	arena.fallen = 0
+	arena.hit = 0.0
+	$Round.text = "第 %02d 关" % stage
+	$StageName.text = PLACES[stage - 1]
+	$Monster.text = FOES[stage - 1]
+	$Notice.text = "准备就绪，发起挑战" if gateway.online else "选择关卡，登录后开始挑战"
+	$Action.text = "发起挑战" if gateway.online else "游客登录"
+	for i in range(stages.size()):
+		_skin(stages[i], false, i + 1 == stage)
+	_skin($Action, true)
+	_skin($Replay, false)
+	_health(100, 40 + 20 * stage)
+	_controls(false)
+
+
+# 满血值仅用于首帧预览，战斗中的血量与结果全部来自服务器。
+func _health(hp: int, enemy: int) -> void:
+	var maximum := 40 + 20 * stage
+	$HeroHP.text = "%d / 100" % hp
+	$EnemyHP.text = "%d / %d" % [enemy, maximum]
+	$HeroBar.size.x = 282 * clampf(hp / 100.0, 0, 1)
+	$EnemyBar.size.x = 282 * clampf(float(enemy) / maximum, 0, 1)
+
+
+func _action() -> void:
+	if busy:
+		return
+	_controls(true)
+	if gateway.online:
+		$Notice.text = "等待战斗结果…"
+		gateway.challenge(stage)
+	else:
+		$Notice.text = "正在连接游戏服…"
+		gateway.login()
+
+
+func _logged_in(profile: Dictionary) -> void:
+	$Account.text = "旅人  %s      攻击  %d" % [profile.player_id, profile.attack]
+	$Status.text = "●  在线"
+	$Status.modulate = MINT
+	_controls(false)
+	_select(stage)
+
+
+func _failed(reason: String) -> void:
+	playback += 1
+	last_battle = {}
+	$Account.text = "尚未登录"
+	$Status.text = "●  离线"
+	$Status.modulate = Color.WHITE
+	_controls(false)
+	_select(stage)
+	$Notice.text = reason
+
+
+func _battle_received(battle: Dictionary) -> void:
+	last_battle = battle
+	_controls(false)
+	_play()
+
+
+func _play(replay := false) -> void:
+	if busy or last_battle.is_empty():
+		return
+	_select(last_battle.stage)
+	_controls(true)
+	playback += 1
+	var ticket := playback
+	var hp := 100
+	var prefix := "[本局回看]" if replay else "[战斗播放]"
+	if OS.is_debug_build():
+		print(prefix, " 开始 battle_id=", last_battle.battle_id, " stage=", stage)
+	$Action.text = "战斗中"
+	for i in range(last_battle.rounds.size()):
+		var pair: Vector2i = last_battle.rounds[i]
+		if OS.is_debug_build():
+			print(prefix, " battle_id=", last_battle.battle_id, " round=", i + 1,
+				" player_hp=", pair.x, " enemy_hp=", pair.y)
+		$Round.text = "第 %02d 回合" % (i + 1)
+		$Notice.text = "旅人出击"
+		arena.strike(2)
+		_health(hp, pair.y)
+		await get_tree().create_timer(0.42).timeout
+		if ticket != playback:
+			return
+		if pair.y > 0:
+			$Notice.text = "%s反击" % FOES[stage - 1]
+			arena.strike(1)
+			hp = pair.x
+			_health(hp, pair.y)
+			await get_tree().create_timer(0.42).timeout
+			if ticket != playback:
+				return
+	arena.fallen = 2 if last_battle.won else 1
+	if OS.is_debug_build():
+		print(prefix, " 结束 battle_id=", last_battle.battle_id, " won=", last_battle.won)
+	$Notice.text = "%s   ·   %d 回合" % ["挑战成功" if last_battle.won else "挑战失败", last_battle.rounds.size()]
+	$Action.text = "再次挑战"
+	_controls(false)

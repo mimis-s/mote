@@ -273,7 +273,7 @@ type GuestProfile struct {
 	sizeCache     protoimpl.SizeCache
 	unknownFields protoimpl.UnknownFields
 
-	PlayerId string `protobuf:"bytes,1,opt,name=player_id,json=playerId,proto3" json:"player_id,omitempty"` // 十进制，避免浏览器整数精度损失。
+	PlayerId string `protobuf:"bytes,1,opt,name=player_id,json=playerId,proto3" json:"player_id,omitempty"` // 十进制字符串，保持跨端编号精度。
 	Attack   int32  `protobuf:"varint,2,opt,name=attack,proto3" json:"attack,omitempty"`
 }
 

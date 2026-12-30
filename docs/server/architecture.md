@@ -80,13 +80,13 @@ Gateway 经玩家邮箱调用 HeroActor，HeroActor 再调用 BagActor 时，背
 
 未登录请求由 HTTP 入口处理。注册按唯一登录名创建账号，登录查验通过后交由 AccountActor 签发会话。建角校验当前账号、区服状态与区内重名约束。WebSocket 握手成功后创建 SessionActor，收到 `EnterWorld` 后重新核对角色归属与区服，再由 PlayerActor 请求 RealmActor 分配地图。客户端不能指定出生点或目标 Actor。
 
-**浏览器会话。** 服务端生成随机会话标识，数据库保存其摘要及过期时间。生产 Cookie 使用 `HttpOnly`、`Secure`、`SameSite=Lax` 和 `Path=/`。写接口做 CSRF 防护，WebSocket 升级前精确匹配允许的 Origin 并验证 Cookie。长连接检查会话有效期，过期后关闭。凭据不放入 URL、浏览器本地存储或日志。登录按来源和账号限速，密码使用成熟库做带盐哈希。
+**原生客户端会话规划。** 当前 Godot 客户端通过 WebSocket 发送游客登录消息，身份只在连接期间有效。正式账号接入后，服务端签发会话并验证有效期，凭据不写入 URL 或日志。登录按来源和账号限速，密码使用成熟库做带盐哈希。
 
-浏览器握手设计参考 [MDN WebSocket 构造器](https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/WebSocket) 与 [OWASP WebSocket 安全指南](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html)。
+[当前 Godot 登录流程](../client/architecture.md) · [已实现的游客协议](../../proto/mote/public/v1/game.proto)
 
 **重复登录与重连。** 暂定一个账号全服同时控制一个角色。客户端可连接任意 Gateway。新连接通过角色校验后按[会话交接规则](deployment.md#登录与离线处理)接管，更新连接代次并关闭旧连接。旧连接迟到的输入和断开事件按代次丢弃。改选其他角色时，先让原角色离图并完成存档，再放行新角色。
 
-意外掉线后立即停止移动，实体保留 30 秒。浏览器按 1、2、4 秒递增重试，间隔上限 10 秒，加少量随机偏移。重连重新鉴权并发送 `EnterWorld`，收到完整快照后清除旧缓冲。普通地图超时后离图存档，赛场按比赛规则处理。主动退出或会话失效立即解除控制，比赛中按赛制处理退场。服务端明确通知被顶号时，旧页面回到角色页，停止自动重连。
+意外掉线后立即停止移动，实体保留 30 秒。Godot 客户端按 1、2、4 秒递增重试，间隔上限 10 秒，加少量随机偏移。重连重新鉴权并发送 `EnterWorld`，收到完整快照后清除旧缓冲。普通地图超时后离图存档，赛场按比赛规则处理。主动退出或会话失效立即解除控制，比赛中按赛制处理退场。服务端明确通知被顶号时，旧客户端回到选角场景，停止自动重连。
 
 ## 4. MapActor 的一次逻辑步
 

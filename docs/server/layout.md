@@ -2,7 +2,7 @@
 
 [服务端架构](architecture.md) · [运行模式](deployment.md) · [共享协议](../protocol.md)
 
-仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，可选插件放在 `plugins/`，游戏业务放在 [server/](../../server/README.md)，网页客户端放在 [client/](../../client/README.md)。单点和集群共用[同一启动入口](startup.md)。下图列出包的职责和后续规划，具体用法见[已实现的组件](../../README.md#已实现的组件)。
+仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，可选插件放在 `plugins/`，游戏业务放在 [server/](../../server/README.md)，Godot 客户端放在 [client/](../../client/README.md)。单点和集群共用[同一启动入口](startup.md)。下图列出包的职责和后续规划，具体用法见[已实现的组件](../../README.md#已实现的组件)。
 
 ```text
 mote/
@@ -53,7 +53,7 @@ mote/
 │   ├── oteltracing/                 # 已实现，OTel SDK、采样、OTLP gRPC 与 JSONL 导出
 │   ├── pprof/                       # 已实现，按需挂载 Go 性能诊断路由
 │   └── prommetrics/                 # 已实现，Prometheus 观察接口、快照与 HTTP 导出
-├── client/                          # 预留网页客户端
+├── client/                          # Godot 原生客户端
 ├── proto/mote/public/v1/            # 两端共享的公开消息
 ├── server/main.go                   # 读取模式、进程角色、信号与停服
 ├── server/config/                   # 单点和同机三进程配置

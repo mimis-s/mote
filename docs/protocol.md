@@ -1,8 +1,8 @@
-# Go 与浏览器共享协议
+# Go 与 Godot 共享协议
 
 [服务端设计](server/architecture.md) · [客户端设计](client/architecture.md) · [比赛回放](server/replay.md)
 
-从第一版开始使用 **Protobuf 二进制**。HTTP 业务请求和响应使用 `application/protobuf`，GET 参数放在路径或查询串。WebSocket 每条二进制消息承载一个信封。内部 RPC 和回放分块使用 Protobuf。MQ 事件统一由 Go 结构体定义并使用 JSON，参见 [MQ 接入](../framework/transport/mq/README.md)。内部协议不发布到浏览器。
+从第一版开始使用 **Protobuf 二进制**。HTTP 业务请求和响应使用 `application/protobuf`，GET 参数放在路径或查询串。WebSocket 每条二进制消息承载一个信封。内部 RPC 和回放分块使用 Protobuf。MQ 事件统一由 Go 结构体定义并使用 JSON，参见 [MQ 接入](../framework/transport/mq/README.md)。内部协议不发布到 Godot 客户端。
 
 ## 1. 文件与生成
 
@@ -24,7 +24,7 @@ proto/
 
 已实现 [actor.proto](../proto/mote/cluster/v1/actor.proto) 和 [push.proto](../proto/mote/cluster/v1/push.proto)。框架自用的 Go 协议生成到 `framework/transport/rpc/wire/`，见[生成命令](../framework/transport/rpc/README.md#观测与验证)。
 
-首版游戏已接入[游客登录和闯关协议](../proto/mote/public/v1/game.proto)。[业务内部 RPC](../server/proto/game.proto) 只在服务端使用，Go 代码输出到 `server/internal/gen/`。网页端后续仅将 public 包生成到 `client/src/gen/`。[项目生成命令](../server/README.md#修改协议)
+首版游戏已接入[游客登录和闯关协议](../proto/mote/public/v1/game.proto)。[业务内部 RPC](../server/proto/game.proto) 只在服务端使用，Go 代码输出到 `server/internal/gen/`。Godot 通过 [GDScript 编解码](../client/net/game_codec.gd) 读写公共消息。[项目生成命令](../server/README.md#修改协议)
 
 后续计划用 Buf 统一检查协议和生成代码。CI 检查生成差异与向后兼容。删除字段时保留编号和名称，见 [Protobuf 字段兼容规则](https://protobuf.dev/programming-guides/proto3/)。
 
@@ -40,7 +40,7 @@ proto/
 
 生成的 `bag.ConsumeItem(ctx, req)` 使用 [actor.Invoke](../framework/actor/README.md#请求分发)。该 Go 泛型函数从当前执行组取得 Runtime，按[执行组和目标归属](server/deployment.md#actor-同步调用)选择本地方法或标准 gRPC Client。远端仍调用具体的 `BagActor.ConsumeItem`，服务端经鉴权后使用 `actor.Receive`。协议无需通用 RPC 方法、二次封包或反射查找方法。
 
-跨 Pod 时，框架将目标实例 ID、调用者、入口身份、RequestID、CallID、当前活跃调用栈及适用的会话、执行、分片和节点代次编码到一份 Protobuf 元数据 `mote-call-bin` 中。目标类型和方法由 RPC 路径确定，截止时间由 gRPC 传递。只传白名单字段，不透传浏览器提供的内部标头、任意上下文值或本地执行权。接收端认证来源并校验权限、调用栈和代次后，由目标执行组分配执行权。
+跨 Pod 时，框架将目标实例 ID、调用者、入口身份、RequestID、CallID、当前活跃调用栈及适用的会话、执行、分片和节点代次编码到一份 Protobuf 元数据 `mote-call-bin` 中。目标类型和方法由 RPC 路径确定，截止时间由 gRPC 传递。只传白名单字段，不透传 Godot 客户端提供的内部标头、任意上下文值或本地执行权。接收端认证来源并校验权限、调用栈和代次后，由目标执行组分配执行权。
 
 #### 生成和验证
 
@@ -65,7 +65,7 @@ go test ./cmd/protoc-gen-mote
 ### 批量查询与网关推送
 
 - **批量查询**　由负责查询的公共服务显式定义批量方法，例如一次读取多名成员的公开资料。一次调用共享调用者、权限和截止时间。请求条目带原始序号和业务 ID，响应逐项回传序号及结果或错误。跨节点拆批后按原始序号还原，允许重复 ID。查询服务读取获授权的公开数据，禁止反向同步调用 Player。
-- **视野推送**　`push.proto` 单独定义双向 gRPC 流。每批携带流内批次序号，条目携带会话 ID、连接代次、地图实例及代次、Tick 和快照或增量。增量注明基准版本，快照分块携带快照版本、块号和总块数。网关校验绑定并按会话顺序分发，缺少基准时请求补快照。流内可累计确认已处理批次，确认只表示网关处理进度，不代表浏览器已收到，也不能作为 MQ 确认。
+- **视野推送**　`push.proto` 单独定义双向 gRPC 流。每批携带流内批次序号，条目携带会话 ID、连接代次、地图实例及代次、Tick 和快照或增量。增量注明基准版本，快照分块携带快照版本、块号和总块数。网关校验绑定并按会话顺序分发，缺少基准时请求补快照。流内可累计确认已处理批次，确认只表示网关处理进度，不代表 Godot 客户端已收到，也不能作为 MQ 确认。
 
 **推送边界**　发送端按[自适应策略](server/deployment.md#自适应批量推送)组织 `PushBatch`。入队时间、刷新标记和发送预算只在本地使用。累计确认使用本流已连续处理的最高批次序号，重复确认不重复计数。重连后重新编号，旧流的迟到确认不得释放新流额度。
 
@@ -77,7 +77,7 @@ go test ./cmd/protoc-gen-mote
 
 | 顺序 | 接口或消息 | 行为 |
 | --- | --- | --- |
-| 1 | `POST /api/v1/register`、`POST /api/v1/login` | 注册后登录，服务端创建会话并设置 Cookie |
+| 1 | `POST /api/v1/register`、`POST /api/v1/login` | 注册后登录，服务端签发会话凭据 |
 | 2 | `GET /api/v1/me`、`GET /api/v1/realms` | 刷新时恢复身份，显示开放和维护中的区服 |
 | 3 | `GET /api/v1/realms/{id}/characters` | 仅返回当前账号在该区的角色 |
 | 4 | `POST /api/v1/realms/{id}/characters` | 校验区服状态与角色名，分配初始地图和坐标 |
@@ -106,7 +106,7 @@ message MoveInput {
 
 - `seq` 在每条新连接从 1 递增。服务端从会话注入身份和连接代次，拒绝不合法的消息类型、阶段或方向值。`dx` 和 `dy` 各取 −1、0、1，斜向由服务端归一化。坐标按地图像素表示，原点在左上角。
 - `ServerEnvelope` 携带版本、地图步号 `tick`、已处理输入序号 `ack` 和消息体。`WorldSnapshot` 包含地图资源版本、自己和可见实体。`WorldDelta` 包括新增、更新、移除列表。更新使用可判断字段是否存在的字段定义，允许显式归零。
-- `JoinMatch` 请求参赛。`MatchStarted` 切换场景，随后以新地图快照初始化。`MatchFinished` 返回结果和比赛 ID。`SessionReplaced` 终止重连，`ErrorResponse` 提供错误码和可重试标志。浏览器协议用十进制字符串表示业务 ID，网关校验并转换为服务端统一使用的 `int64`。
+- `JoinMatch` 请求参赛。`MatchStarted` 切换场景，随后以新地图快照初始化。`MatchFinished` 返回结果和比赛 ID。`SessionReplaced` 终止重连，`ErrorResponse` 提供错误码和可重试标志。Godot 客户端协议用十进制字符串表示业务 ID，网关校验并转换为服务端统一使用的 `int64`。
 - 两端用 `tests/fixtures/proto/` 的二进制样例双向解码，覆盖未知字段、空载荷、错误版本、零值和旧版回放。版本不支持时提示刷新或资源不兼容。
 
 ## 3. 回放读取

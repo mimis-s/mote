@@ -5,14 +5,14 @@
 | 目录 | 内容 |
 | --- | --- |
 | [server/](server/README.md) | Go 游戏服务端。Gateway 管理 WebSocket 和游客会话，Player 提供角色属性，Battle 计算闯关结果 |
-| [client/](client/README.md) | Phaser 客户端预留目录 |
-| [proto/mote/public/](proto/mote/public/v1/game.proto) | 服务端与网页客户端共享的 Protobuf 消息 |
+| [client/](client/README.md) | Godot 4.8 原生客户端，支持游客登录、关卡挑战和本局回看 |
+| [proto/mote/public/](proto/mote/public/v1/game.proto) | 服务端与 Godot 客户端共享的 Protobuf 消息 |
 
-在仓库根目录运行 `go run ./server`，默认单点启动三个服务，网关地址为 `ws://127.0.0.1:8080/ws/v1`。[消息示例与集群启动](server/README.md) · [端到端测试](server/game_test.go)
+在仓库根目录运行 `go run ./server`，默认单点启动三个服务，网关地址为 `ws://127.0.0.1:8080/ws/v1`。用 Godot 导入 [client/project.godot](client/project.godot) 后按 F5 运行游戏。[消息示例与集群启动](server/README.md) · [端到端测试](server/game_test.go)
 
 ## 通用框架
 
-Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号、服务发现、节点选路、gRPC 传输、Actor 实例管理、执行组与邮箱调度。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。本地事件、Core NATS 和 JetStream 已接入。MongoDB、完整网关和 Phaser 客户端仍在设计中。
+Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号、服务发现、节点选路、gRPC 传输、Actor 实例管理、执行组与邮箱调度。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。本地事件、Core NATS 和 JetStream 已接入。正式账号、角色存档和历史回放仍在规划中。
 
 ## 服务端分层架构
 
@@ -161,8 +161,8 @@ go test ./tests/integration -run '^TestClusterRecovery' -count=1 -v
 
 ## 游戏设计与规划
 
-首版目标是两名玩家从浏览器登录、选区、建角，在同一地图相遇，完成比赛并观看回放。单点同步调用直接在进程内执行，集群跨节点使用 RPC。两种模式的全局和定向事件都通过 NATS 投递。
+首版目标是两名玩家从 Godot 客户端登录、选区、建角，在同一地图相遇，完成比赛并观看回放。单点同步调用直接在进程内执行，集群跨节点使用 RPC。两种模式的全局和定向事件都通过 NATS 投递。
 
 - **服务端** · [Actor 架构](docs/server/architecture.md) · [Actor 调用](docs/server/deployment.md#actor-同步调用) · [文件规划与验收](docs/server/layout.md) · [节点启停](docs/server/startup.md) · [泛型 Actor 工厂](docs/server/actor-factory.md)
 - **部署与业务** · [单点与集群](docs/server/deployment.md) · [比赛与回放](docs/server/replay.md) · [Protobuf 协议](docs/protocol.md)
-- **网页客户端** · [Phaser 架构](docs/client/architecture.md) · [文件规划](docs/client/layout.md)
+- **Godot 客户端** · [客户端架构](docs/client/architecture.md) · [文件规划](docs/client/layout.md)

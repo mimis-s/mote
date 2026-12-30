@@ -137,7 +137,7 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    Web[浏览器] <-->|HTTPS / WSS| Edge[网关 Pod]
+    Client[Godot 客户端] <-->|HTTPS / WSS| Edge[网关 Pod]
     Edge <-->|在线归属与玩家锁| Redis[(Redis)]
     Edge -->|按玩家串行调用| Player[账号与玩家 Pod]
     Player -->|gRPC| World[区服与地图 Pod]
