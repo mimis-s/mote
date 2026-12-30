@@ -1,6 +1,7 @@
 extends Node
 
 signal logged_in(profile: Dictionary)
+signal logged_out
 signal battle_received(battle: Dictionary)
 signal failed(reason: String)
 
@@ -12,7 +13,9 @@ var online := false  # 收到角色资料后才开放挑战。
 var _socket: WebSocketPeer  # 每次登录使用新连接和序号。
 var _seq := 0  # 当前连接已经发出的最后一个序号。
 var _deadline := 0  # 正在等待握手或响应时的截止时刻。
-var _stage := 0  # 当前请求的关卡，0 代表登录。
+var _stage := 0  # 只在挑战关卡时使用。
+var _login_packet := PackedByteArray()  # 握手完成后立即释放。
+var _protocol := ""  # 当前等待响应的协议名。
 var _sent_at := 0  # 最近一次请求发送的毫秒时刻，用于统计往返耗时。
 var _player_id := ""  # 登录成功后用于关联当前连接的服务端日志。
 
@@ -23,9 +26,10 @@ func _log(message: String) -> void:
 		print(Time.get_time_string_from_system(), " [网络]", player, " ", message)
 
 
-func login() -> void:
+func login(account: String) -> void:
 	if _socket != null:
 		return
+	_login_packet = Codec.login(1, account)
 	_log("开始连接网关")
 	_socket = WebSocketPeer.new()
 	_deadline = Time.get_ticks_msec() + TIMEOUT_MS
@@ -35,19 +39,23 @@ func login() -> void:
 
 func challenge(stage: int) -> void:
 	if online and _deadline == 0:
-		_send(stage)
+		_stage = stage
+		_send(Codec.challenge(_seq + 1, stage), "Challenge")
 
 
-func _send(stage: int) -> void:
-	_stage = stage
+func logout() -> void:
+	if online and _deadline == 0:
+		_send(Codec.logout(_seq + 1), "Logout")
+
+
+func _send(data: PackedByteArray, protocol: String) -> void:
+	_protocol = protocol
 	_seq += 1
 	_sent_at = Time.get_ticks_msec()
 	_deadline = _sent_at + TIMEOUT_MS
-	var data := Codec.request(_seq, stage)
 	if _socket.put_packet(data) != OK:
 		_disconnect("发送失败，请重新登录")
 		return
-	var protocol := "GuestLogin" if stage == 0 else "Challenge stage=%d" % stage
 	_log("发送上行 seq=%d protocol=%s bytes=%d" % [_seq, protocol, data.size()])
 
 
@@ -62,7 +70,8 @@ func _process(_delta: float) -> void:
 		WebSocketPeer.STATE_OPEN:
 			if _seq == 0:
 				_log("网关连接成功")
-				_send(0)
+				_send(_login_packet, "AccountLogin")
+				_login_packet = PackedByteArray()
 			elif _socket.get_available_packet_count() > 0:
 				var data := _socket.get_packet()
 				if _socket.was_string_packet() or data.size() > 65536:
@@ -70,6 +79,9 @@ func _process(_delta: float) -> void:
 					return
 				_receive(Codec.response(data), data.size())
 		WebSocketPeer.STATE_CLOSED:
+			if _socket.get_close_code() == 4001:
+				_disconnect("账号已在其他设备登录")
+				return
 			_disconnect("连接已断开，请重新登录" if online else "无法连接，请先启动游戏服")
 
 
@@ -82,13 +94,17 @@ func _receive(msg: Dictionary, size_bytes: int) -> void:
 	_deadline = 0
 	if msg.has("error"):
 		_log("收到下行 protocol=ErrorResponse %s code=%s" % [stats, msg.error])
-		_disconnect("请求失败 · " + msg.error)
-	elif _stage == 0 and msg.has("player_id"):
+		var errors := {"INVALID_ARGUMENT": "请求参数无效", "UNAVAILABLE": "服务暂不可用，请稍后重试"}
+		_disconnect(errors.get(msg.error, "请求失败 · " + msg.error))
+	elif _protocol == "Logout" and msg.has("logged_out"):
+		_log("收到下行 protocol=LoggedOut " + stats)
+		_disconnect("")
+	elif _protocol == "AccountLogin" and msg.has("player_id"):
 		_player_id = msg.player_id
-		_log("收到下行 protocol=GuestProfile %s attack=%d" % [stats, msg.attack])
+		_log("收到下行 protocol=PlayerProfile %s attack=%d" % [stats, msg.attack])
 		online = true
 		logged_in.emit(msg)
-	elif online and msg.get("stage") == _stage:
+	elif online and _protocol == "Challenge" and msg.get("stage") == _stage:
 		_log("收到下行 protocol=BattleResult %s battle_id=%s stage=%d won=%s rounds=%d" % [
 			stats, msg.battle_id, msg.stage, msg.won, msg.rounds.size()])
 		battle_received.emit(msg)
@@ -101,11 +117,15 @@ func _disconnect(reason: String) -> void:
 	if _socket != null:
 		_socket.close()
 	_socket = null
+	_login_packet = PackedByteArray()
 	_seq = 0
 	_player_id = ""
 	_deadline = 0
 	online = false
-	failed.emit(reason)
+	if reason.is_empty():
+		logged_out.emit()
+	else:
+		failed.emit(reason)
 
 
 func _exit_tree() -> void:

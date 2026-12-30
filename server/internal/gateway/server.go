@@ -1,4 +1,4 @@
-// Package gateway 管理 WebSocket 连接和每条连接对应的 Session。
+// Package gateway 管理 WebSocket 连接和以玩家编号寻址的业务邮箱。
 package gateway
 
 import (
@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -25,7 +26,8 @@ type Config struct {
 }
 
 type Server struct {
-	rt       *actor.Runtime     // 负责创建、调用和销毁 Session。
+	rt       *actor.Runtime     // 按连接或玩家编号进入业务邮箱。
+	owners   *online            // 负责会话归属与顶号。
 	ready    app.Readiness      // 节点发布前禁止升级连接。
 	log      *slog.Logger       // 带服务名的节点日志。
 	http     *http.Server       // 网关独立监听，与内部 RPC 隔离。
@@ -36,7 +38,8 @@ type Server struct {
 	done     chan struct{}      // 所有连接完成清理后关闭。
 }
 
-func (s *Server) Constructor(rt *actor.Runtime, ready app.Readiness, log *logger.Logger, file *config.Config) error {
+func (s *Server) Constructor(rt *actor.Runtime, ready app.Readiness, log *logger.Logger, file *config.Config, owners *online) error {
+	s.owners = owners
 	cfg, err := config.Read[Config](file, "gateway")
 	if err != nil {
 		return err
@@ -124,21 +127,25 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	id, err := uid.New()
 	if err != nil {
-		s.log.Error("分配游客编号失败", "error", err)
+		s.log.Error("分配会话编号失败", "error", err)
 		return
 	}
 	ref := actor.Ref{Kind: SessionKind, ID: int64(id)}
-	log := s.log.With("player_id", ref.ID)
-	if err := s.rt.Create(s.ctx, ref); err != nil {
-		log.Warn("创建会话失败", "error", err)
-		return
-	}
+	base := s.log.With("session_id", ref.ID)
+	log := base
+	var seq uint32
+	var user *binding
 	log.Info("客户端已连接")
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if err := s.rt.Destroy(ctx, ref); err != nil && !errors.Is(err, actor.ErrClosed) {
-			log.Warn("会话释放失败", "error", err)
+		if user != nil {
+			// 停服时邮箱可能已封闭。集群通过同一玩家锁和完整令牌清理，不依赖再次进入邮箱。
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := s.owners.exclusive(ctx, user.id, func() error { return s.owners.logout(ctx, user) }); err != nil {
+				s.owners.forget(user)
+				log.Warn("释放会话归属失败", "error", err)
+			}
+			log.Info("玩家登出")
 		}
 		log.Info("客户端已断开")
 	}()
@@ -146,6 +153,9 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Minute))
 		kind, data, err := conn.ReadMessage()
+		if err == nil && user != nil && user.replaced.Load() {
+			continue
+		}
 		if err != nil {
 			log.Debug("WebSocket 读取结束", "error", err)
 			return
@@ -169,11 +179,46 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Warn("上行请求发号失败", "seq", in.Seq, "bytes", len(data), "error", err)
 			out = failure(in.Seq, "UNAVAILABLE")
+		} else if in.Version != version {
+			out = failure(in.Seq, "BAD_VERSION")
+		} else if in.Seq == 0 || in.Seq != seq+1 {
+			out = failure(in.Seq, "BAD_SEQUENCE")
 		} else {
+			seq = in.Seq
 			if log.Enabled(s.ctx, slog.LevelDebug) {
 				log.Debug("收到上行", "seq", in.Seq, "request_id", int64(requestID), "protocol", bodyName(in), "bytes", len(data))
 			}
-			out = s.dispatch(actor.Request{Self: ref, Origin: ref, RequestID: int64(requestID)}, in)
+			req := actor.Request{Self: ref, Origin: ref, RequestID: int64(requestID)}
+			if user != nil {
+				req.Self.ID = user.id
+				req.Origin = req.Self
+			}
+			out = s.dispatch(req, in, user)
+			if user != nil && user.replaced.Load() {
+				continue
+			}
+			if profile := out.GetProfile(); profile != nil {
+				playerID, err := strconv.ParseInt(profile.PlayerId, 10, 64)
+				if err != nil || playerID <= 0 {
+					return
+				}
+				next := &binding{id: playerID, account: profile.Account, conn: conn}
+				ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+				err = s.bind(ctx, next, ref.ID, req.RequestID)
+				cancel()
+				if err != nil {
+					s.owners.forget(next)
+					log.Warn("登录绑定失败", "error", err)
+					out = failure(in.Seq, "UNAVAILABLE")
+				} else {
+					user = next
+					log = base.With("player_id", user.id)
+					log.Info("玩家登录", "request_id", req.RequestID)
+				}
+			} else if out.GetLoggedOut() != nil {
+				log.Info("玩家登出")
+				user = nil
+			}
 		}
 		data, err = proto.Marshal(out)
 		if err != nil {
@@ -182,6 +227,9 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if err := conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
+			if user != nil && user.replaced.Load() {
+				continue
+			}
 			log.Warn("下行发送失败", "ack", out.Ack, "request_id", int64(requestID), "bytes", len(data), "error", err)
 			return
 		}
@@ -191,6 +239,9 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		} else if log.Enabled(s.ctx, slog.LevelDebug) {
 			log.Debug("发送下行", "ack", out.Ack, "request_id", int64(requestID), "protocol", bodyName(out),
 				"bytes", len(data), "elapsed", time.Since(start))
+		}
+		if user == nil {
+			log = base
 		}
 	}
 }
@@ -204,14 +255,36 @@ func bodyName(envelope proto.Message) string {
 	return "unknown"
 }
 
-func (s *Server) dispatch(req actor.Request, in *gamepb.ClientEnvelope) *gamepb.ServerEnvelope {
+func (s *Server) dispatch(req actor.Request, in *gamepb.ClientEnvelope, b *binding) *gamepb.ServerEnvelope {
 	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 	defer cancel()
 	var out *gamepb.ServerEnvelope
 	err := s.rt.Run(ctx, req, func(instance any, c actor.Context) error {
-		var err error
-		out, err = instance.(*Session).handle(c, in)
-		return err
+		handle := func() error {
+			var err error
+			out, err = instance.(*Session).handle(c, in, b)
+			return err
+		}
+		if b == nil {
+			return handle()
+		}
+		return s.owners.exclusive(c, b.id, func() error {
+			ok, err := s.owners.current(c, b)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				b.kick()
+				return actor.ErrForbidden
+			}
+			if err := handle(); err != nil {
+				return err
+			}
+			if out.GetLoggedOut() != nil {
+				return s.owners.logout(c, b)
+			}
+			return nil
+		})
 	})
 	if err == nil {
 		return out
@@ -219,6 +292,15 @@ func (s *Server) dispatch(req actor.Request, in *gamepb.ClientEnvelope) *gamepb.
 	if errors.Is(err, actor.ErrInvalidRequest) {
 		return failure(in.Seq, "INVALID_ARGUMENT")
 	}
-	s.log.Warn("请求处理失败", "player_id", req.Self.ID, "seq", in.Seq, "request_id", req.RequestID, "error", err)
+	s.log.Warn("请求处理失败", "session_id", req.Self.ID, "seq", in.Seq, "request_id", req.RequestID, "error", err)
 	return failure(in.Seq, "UNAVAILABLE")
+}
+
+func (s *Server) bind(ctx context.Context, b *binding, connection, epoch int64) error {
+	ref := actor.Ref{Kind: SessionKind, ID: b.id}
+	return s.rt.Run(ctx, actor.Request{Self: ref, Origin: ref}, func(_ any, c actor.Context) error {
+		return s.owners.exclusive(c, b.id, func() error {
+			return s.owners.login(c, b, connection, epoch)
+		})
+	})
 }

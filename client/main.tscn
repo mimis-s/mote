@@ -1,10 +1,11 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene load_steps=7 format=3]
 
 [ext_resource type="Script" path="res://main.gd" id="1"]
 [ext_resource type="Script" path="res://net/gateway.gd" id="2"]
 [ext_resource type="Script" path="res://arena.gd" id="3"]
 
 [ext_resource type="Script" path="res://backdrop.gd" id="4"]
+[ext_resource type="PackedScene" path="res://login.tscn" id="5"]
 
 [sub_resource type="SystemFont" id="Font"]
 font_names = PackedStringArray("Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei")
@@ -75,10 +76,11 @@ vertical_alignment = 1
 
 [node name="Account" type="Label" parent="."]
 layout_mode = 0
-offset_left = 415.0
+offset_left = 385.0
 offset_top = 0.0
-offset_right = 972.0
+offset_right = 895.0
 offset_bottom = 68.0
+text_overrun_behavior = 3
 theme_override_fonts/font = SubResource("Font")
 theme_override_font_sizes/font_size = 16
 text = "尚未登录"
@@ -88,9 +90,9 @@ vertical_alignment = 1
 
 [node name="Status" type="Label" parent="."]
 layout_mode = 0
-offset_left = 978.0
+offset_left = 898.0
 offset_top = 0.0
-offset_right = 1108.0
+offset_right = 992.0
 offset_bottom = 68.0
 theme_override_fonts/font = SubResource("Font")
 theme_override_font_sizes/font_size = 16
@@ -316,4 +318,17 @@ offset_right = 1108.0
 offset_bottom = 612.0
 theme_override_fonts/font = SubResource("Font")
 theme_override_font_sizes/font_size = 19
-text = "游客登录"
+text = "发起挑战"
+
+[node name="Logout" type="Button" parent="."]
+layout_mode = 0
+offset_left = 1016.0
+offset_top = 14.0
+offset_right = 1108.0
+offset_bottom = 54.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 16
+text = "登出"
+
+[node name="Login" parent="." instance=ExtResource("5")]
+layout_mode = 1

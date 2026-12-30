@@ -20,10 +20,25 @@ func _ready() -> void:
 		stages[i].pressed.connect(_select.bind(i + 1))
 	$Action.pressed.connect(_action)
 	$Replay.pressed.connect(_play.bind(true))
+	$Login/Submit.pressed.connect(_login)
+	$Login/Name.text_submitted.connect(func(_value): _login())
+	$Logout.pressed.connect(_logout)
+	_skin($Login/Submit, true)
+	_skin($Logout, false)
+	for state in ["normal", "focus", "read_only"]:
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color("142c3e")
+		style.border_color = MINT if state == "focus" else Color("3b566b")
+		style.set_border_width_all(2)
+		style.set_corner_radius_all(6)
+		style.content_margin_left = 14
+		$Login/Name.add_theme_stylebox_override(state, style)
 	gateway.logged_in.connect(_logged_in)
+	gateway.logged_out.connect(_failed.bind("已登出"))
 	gateway.battle_received.connect(_battle_received)
 	gateway.failed.connect(_failed)
 	_select(1)
+	$Login/Name.grab_focus()
 
 
 func _skin(button: Button, primary: bool, selected := false) -> void:
@@ -55,10 +70,13 @@ func _skin(button: Button, primary: bool, selected := false) -> void:
 
 func _controls(locked: bool) -> void:
 	busy = locked
-	$Action.disabled = locked
-	$Replay.disabled = locked or last_battle.is_empty()
+	$Action.disabled = locked or not gateway.online
+	$Logout.disabled = $Action.disabled
+	$Replay.disabled = $Action.disabled or last_battle.is_empty()
 	for button in stages:
-		button.disabled = locked
+		button.disabled = $Action.disabled
+	$Login/Submit.disabled = locked
+	$Login/Name.editable = not locked
 
 
 func _select(number: int) -> void:
@@ -73,7 +91,7 @@ func _select(number: int) -> void:
 	$StageName.text = PLACES[stage - 1]
 	$Monster.text = FOES[stage - 1]
 	$Notice.text = "准备就绪，发起挑战" if gateway.online else "选择关卡，登录后开始挑战"
-	$Action.text = "发起挑战" if gateway.online else "游客登录"
+	$Action.text = "发起挑战"
 	for i in range(stages.size()):
 		_skin(stages[i], false, i + 1 == stage)
 	_skin($Action, true)
@@ -91,20 +109,37 @@ func _health(hp: int, enemy: int) -> void:
 	$EnemyBar.size.x = 282 * clampf(float(enemy) / maximum, 0, 1)
 
 
-func _action() -> void:
-	if busy:
+func _login() -> void:
+	if busy or gateway.online:
+		return
+	var account: String = $Login/Name.text.strip_edges()
+	if not RegEx.create_from_string("^[a-zA-Z0-9_]{3,24}$").search(account):
+		$Login/Hint.text = "账号须为 3–24 位英文字母、数字或下划线"
+		return
+	$Login/Hint.text = "正在登录…"
+	_controls(true)
+	gateway.login(account)
+
+
+func _logout() -> void:
+	if busy or not gateway.online:
 		return
 	_controls(true)
-	if gateway.online:
-		$Notice.text = "等待战斗结果…"
-		gateway.challenge(stage)
-	else:
-		$Notice.text = "正在连接游戏服…"
-		gateway.login()
+	$Notice.text = "正在登出…"
+	gateway.logout()
+
+
+func _action() -> void:
+	if busy or not gateway.online:
+		return
+	_controls(true)
+	$Notice.text = "等待战斗结果…"
+	gateway.challenge(stage)
 
 
 func _logged_in(profile: Dictionary) -> void:
-	$Account.text = "旅人  %s      攻击  %d" % [profile.player_id, profile.attack]
+	$Login.hide()
+	$Account.text = "%s    ID %s    攻击 %d" % [profile.account, profile.player_id, profile.attack]
 	$Status.text = "●  在线"
 	$Status.modulate = MINT
 	_controls(false)
@@ -118,8 +153,10 @@ func _failed(reason: String) -> void:
 	$Status.text = "●  离线"
 	$Status.modulate = Color.WHITE
 	_controls(false)
-	_select(stage)
-	$Notice.text = reason
+	_select(1)
+	$Login.show()
+	$Login/Hint.text = reason
+	$Login/Name.grab_focus()
 
 
 func _battle_received(battle: Dictionary) -> void:

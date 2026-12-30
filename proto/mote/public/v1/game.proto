@@ -6,9 +6,11 @@ option go_package = "github.com/mimis-s/mote/server/internal/gen/gamepb";
 message ClientEnvelope {
   uint32 version = 1;
   uint32 seq = 2;
+  reserved 20;
   oneof body {
-    GuestLogin guest_login = 20;
     Challenge challenge = 21;
+    AccountLogin login = 22;
+    Logout logout = 23;
   }
 }
 
@@ -16,18 +18,26 @@ message ServerEnvelope {
   uint32 version = 1;
   uint32 ack = 2;
   oneof body {
-    GuestProfile profile = 20;
+    PlayerProfile profile = 20;
     BattleResult result = 21;
+    LoggedOut logged_out = 23;
     ErrorResponse error = 30;
   }
 }
 
-// 游客身份由网关分配，客户端不能指定玩家编号或战斗属性。
-message GuestLogin {}
+// 账号首次登录时自动创建角色。
+message AccountLogin {
+  string account = 1;
+  reserved 2, 3;
+}
 
-message GuestProfile {
+message Logout {}
+message LoggedOut {}
+
+message PlayerProfile {
   string player_id = 1; // 十进制字符串，保持跨端编号精度。
   int32 attack = 2;
+  string account = 3;
 }
 
 message Challenge {

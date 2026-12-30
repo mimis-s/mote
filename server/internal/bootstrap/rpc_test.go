@@ -15,6 +15,19 @@ func TestRejectInvalidChain(t *testing.T) {
 	if authorize(actorpb.PlayerActor_Login_FullMethodName, call) == nil {
 		t.Fatal("允许操作其他玩家")
 	}
+	call.Origin = &wire.Reference{Kind: gateway.SessionKind, Id: 8}
+	for _, method := range []string{actorpb.PlayerActor_Challenge_FullMethodName, actorpb.PlayerActor_Deliver_FullMethodName, actorpb.Session_Forward_FullMethodName} {
+		if authorize(method, call) == nil {
+			t.Fatal("不允许玩家 7 的邮箱代替玩家 8 发起请求", method)
+		}
+	}
+	if authorize(actorpb.PlayerActor_Login_FullMethodName, call) == nil {
+		t.Fatal("登录必须按连接编号寻址")
+	}
+	call.Origin = session
+	if authorize(actorpb.PlayerActor_Challenge_FullMethodName, call) == nil {
+		t.Fatal("不能以玩家 7 的身份操作玩家 8")
+	}
 	call.TargetId = 10
 	if authorize(actorpb.BattleActor_Fight_FullMethodName, call) == nil {
 		t.Fatal("允许网关跳过 Player")

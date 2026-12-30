@@ -6,8 +6,26 @@ import "mote/public/v1/game.proto";
 
 // 通过 ActorRef 寻址，玩家编号来自调用链。
 service PlayerActor {
-  rpc Login(mote.public.v1.GuestLogin) returns (mote.public.v1.GuestProfile);
-  rpc Challenge(mote.public.v1.Challenge) returns (mote.public.v1.BattleResult);
+  rpc Login(mote.public.v1.AccountLogin) returns (mote.public.v1.PlayerProfile);
+  rpc Challenge(PlayRequest) returns (mote.public.v1.BattleResult);
+  rpc Deliver(PlayerEvent) returns (DeliveryResult);
+}
+
+// 仅传输原始事件。事件类型与载荷仍在 Go 业务层定义。
+message PlayerEvent {
+  int64 player_id = 1;
+  int64 event_id = 2;
+  string name = 3;
+  bytes data = 4;
+}
+
+message DeliveryResult {
+  bool completed = 1;
+}
+
+message PlayRequest {
+  string account = 1; // 由网关从已登录的会话填入。
+  mote.public.v1.Challenge challenge = 2;
 }
 
 service BattleActor {

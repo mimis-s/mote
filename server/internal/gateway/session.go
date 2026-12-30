@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"time"
 
 	"github.com/mimis-s/mote/framework/actor"
 	"github.com/mimis-s/mote/framework/app"
@@ -11,7 +12,7 @@ import (
 	"github.com/mimis-s/mote/server/internal/gen/gamepb"
 )
 
-const SessionKind = "Session"
+const SessionKind = "mote.game.v1.Session"
 const version = 1
 
 type Service struct{}
@@ -19,25 +20,27 @@ type Service struct{}
 func (Service) Name() string { return "gateway" }
 
 func (Service) Register(scope *di.Container) error {
-	return scope.Add(di.ScopeProvide(actor.LimitSection("gateway_limits")), di.Scoped[*Server]())
+	return scope.Add(di.ScopeProvide(actor.LimitSection("gateway_limits")), di.Scoped[*online](), di.Scoped[*Server]())
 }
 
 func (Service) Declare() (app.Declaration, error) {
 	return actor.Declare(router.Balanced, actor.Definition{
-		Role: actor.Gateway, Strategy: actor.Keyed, Explicit: true, Capacity: 16,
-		Members: []actor.Member{actor.Factory(SessionKind, newSession)},
+		Role: actor.Gateway, Strategy: actor.Keyed, IdleTimeout: time.Minute, Capacity: 16,
+		Members: []actor.Member{actor.GRPCFactory(newSession, &actorpb.Session_ServiceDesc, newRelay)},
 	})
 }
 
-// Session 只在当前连接存活期间存在。所有操作在同一个网关邮箱中串行执行。
+// Session 是玩家业务邮箱，连接序号由各自的 WebSocket 读循环维护。
+// 登录前暂用连接编号，登录后和定向事件共用玩家编号。离线临时邮箱空闲后自动回收。
 type Session struct {
-	player actorpb.PlayerRef // 网关分配的游客身份，不能由客户端覆盖。
-	online bool              // Player 确认登录后才允许发起挑战。
-	seq    uint32            // 最后处理的客户端序号。
+	owners *online // 本节点会话表。
+}
+type sessionDeps struct {
+	Owners *online // 当前 Gateway 作用域内的在线归属。
 }
 
-func newSession(_ context.Context, id int64, _ *struct{}) (*Session, error) {
-	return &Session{player: actorpb.NewPlayerRef(id)}, nil
+func newSession(_ context.Context, _ int64, deps *sessionDeps) (*Session, error) {
+	return &Session{owners: deps.Owners}, nil
 }
 
 func failure(seq uint32, code string) *gamepb.ServerEnvelope {
@@ -46,31 +49,28 @@ func failure(seq uint32, code string) *gamepb.ServerEnvelope {
 	}}
 }
 
-func (s *Session) handle(ctx actor.Context, msg *gamepb.ClientEnvelope) (*gamepb.ServerEnvelope, error) {
-	if msg.Version != version {
-		return failure(msg.Seq, "BAD_VERSION"), nil
-	}
-	if msg.Seq == 0 || msg.Seq != s.seq+1 {
-		return failure(msg.Seq, "BAD_SEQUENCE"), nil
-	}
-	s.seq = msg.Seq
+func (s *Session) handle(ctx actor.Context, msg *gamepb.ClientEnvelope, b *binding) (*gamepb.ServerEnvelope, error) {
 	out := &gamepb.ServerEnvelope{Version: version, Ack: msg.Seq}
 	switch body := msg.Body.(type) {
-	case *gamepb.ClientEnvelope_GuestLogin:
-		if s.online {
+	case *gamepb.ClientEnvelope_Login:
+		if b != nil {
 			return failure(msg.Seq, "ALREADY_LOGGED_IN"), nil
 		}
-		profile, err := s.player.Login(ctx, body.GuestLogin)
+		profile, err := actorpb.NewPlayerRef(ctx.Self().ID).Login(ctx, body.Login)
 		if err != nil {
 			return nil, err
 		}
-		s.online = true
 		out.Body = &gamepb.ServerEnvelope_Profile{Profile: profile}
-	case *gamepb.ClientEnvelope_Challenge:
-		if !s.online {
+	case *gamepb.ClientEnvelope_Logout:
+		if b == nil {
 			return failure(msg.Seq, "LOGIN_REQUIRED"), nil
 		}
-		result, err := s.player.Challenge(ctx, body.Challenge)
+		out.Body = &gamepb.ServerEnvelope_LoggedOut{LoggedOut: &gamepb.LoggedOut{}}
+	case *gamepb.ClientEnvelope_Challenge:
+		if b == nil {
+			return failure(msg.Seq, "LOGIN_REQUIRED"), nil
+		}
+		result, err := actorpb.NewPlayerRef(b.id).Challenge(ctx, &actorpb.PlayRequest{Account: b.account, Challenge: body.Challenge})
 		if err != nil {
 			return nil, err
 		}

@@ -9,7 +9,7 @@
 ```text
 proto/
 ├── mote/public/v1/
-│   ├── auth.proto       # 注册、登录、当前账号、退出
+│   ├── auth.proto       # 登录、当前账号、退出
 │   ├── lobby.proto      # 选区、建角
 │   ├── envelope.proto   # 客户端与服务端信封、错误码
 │   ├── world.proto      # 进图、移动、实体快照与增量
@@ -24,7 +24,7 @@ proto/
 
 已实现 [actor.proto](../proto/mote/cluster/v1/actor.proto) 和 [push.proto](../proto/mote/cluster/v1/push.proto)。框架自用的 Go 协议生成到 `framework/transport/rpc/wire/`，见[生成命令](../framework/transport/rpc/README.md#观测与验证)。
 
-首版游戏已接入[游客登录和闯关协议](../proto/mote/public/v1/game.proto)。[业务内部 RPC](../server/proto/game.proto) 只在服务端使用，Go 代码输出到 `server/internal/gen/`。Godot 通过 [GDScript 编解码](../client/net/game_codec.gd) 读写公共消息。[项目生成命令](../server/README.md#修改协议)
+游戏已接入[登录、登出和闯关协议](../proto/mote/public/v1/game.proto)。[业务内部 RPC](../server/proto/game.proto) 只在服务端使用，Go 代码输出到 `server/internal/gen/`。Godot 通过 [GDScript 编解码](../client/net/game_codec.gd) 读写公共消息。[项目生成命令](../server/README.md#修改协议)
 
 后续计划用 Buf 统一检查协议和生成代码。CI 检查生成差异与向后兼容。删除字段时保留编号和名称，见 [Protobuf 字段兼容规则](https://protobuf.dev/programming-guides/proto3/)。
 
@@ -73,11 +73,11 @@ go test ./cmd/protoc-gen-mote
 
 ## 2. HTTPS 接口和实时消息
 
-下表是正式账号与地图功能的规划。当前版本使用 `/ws/v1` 的游客会话，见[已实现的消息顺序](../server/README.md#客户端协议)。
+下表是后续 HTTPS 接口与地图功能的规划。当前版本使用 `/ws/v1` 完成账号登录，首次登录自动创号，见[已实现的消息顺序](../server/README.md#客户端协议)。
 
 | 顺序 | 接口或消息 | 行为 |
 | --- | --- | --- |
-| 1 | `POST /api/v1/register`、`POST /api/v1/login` | 注册后登录，服务端签发会话凭据 |
+| 1 | `POST /api/v1/login` | 首次登录自动创号，服务端签发会话凭据 |
 | 2 | `GET /api/v1/me`、`GET /api/v1/realms` | 刷新时恢复身份，显示开放和维护中的区服 |
 | 3 | `GET /api/v1/realms/{id}/characters` | 仅返回当前账号在该区的角色 |
 | 4 | `POST /api/v1/realms/{id}/characters` | 校验区服状态与角色名，分配初始地图和坐标 |

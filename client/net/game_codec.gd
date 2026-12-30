@@ -2,8 +2,10 @@ extends RefCounted
 
 # 仅实现 proto/mote/public/v1/game.proto 当前使用的正整数、字符串和嵌套消息。
 const VERSION := 1
-const LOGIN := 20
+const PROFILE := 20
 const CHALLENGE := 21
+const LOGIN := 22
+const LOGOUT := 23
 const ERROR := 30
 
 
@@ -16,19 +18,31 @@ static func _uint(value: int) -> PackedByteArray:
 	return data
 
 
-# 关卡 0 表示游客登录。空的 GuestLogin 也要写入 oneof 的字段和长度。
-static func request(seq: int, stage: int) -> PackedByteArray:
-	if seq < 1 or seq > 0xffffffff or stage < 0 or stage > 3:
-		return PackedByteArray()
+static func _envelope(seq: int, field: int, body: PackedByteArray) -> PackedByteArray:
 	var data := PackedByteArray([8, VERSION, 16])
 	data.append_array(_uint(seq))
-	var field := LOGIN if stage == 0 else CHALLENGE
 	data.append_array(_uint((field << 3) | 2))
-	if stage == 0:
-		data.append(0)
-	else:
-		data.append_array(PackedByteArray([2, 8, stage]))
+	data.append_array(_uint(body.size()))
+	data.append_array(body)
 	return data
+
+
+static func challenge(seq: int, stage: int) -> PackedByteArray:
+	if seq < 1 or seq > 0xffffffff or stage < 1 or stage > 3:
+		return PackedByteArray()
+	return _envelope(seq, CHALLENGE, PackedByteArray([8, stage]))
+
+
+static func login(seq: int, account: String) -> PackedByteArray:
+	var name_bytes := account.to_utf8_buffer()
+	var body := PackedByteArray([10])
+	body.append_array(_uint(name_bytes.size()))
+	body.append_array(name_bytes)
+	return _envelope(seq, LOGIN, body)
+
+
+static func logout(seq: int) -> PackedByteArray:
+	return _envelope(seq, LOGOUT, PackedByteArray())
 
 
 class Reader:
@@ -97,18 +111,20 @@ static func _text(fields: Dictionary, key: int) -> String:
 
 
 static func response(data: PackedByteArray) -> Dictionary:
-	var msg := _fields(data, {1: 0, 2: 0, LOGIN: 2, CHALLENGE: 2, ERROR: 2})
+	var msg := _fields(data, {1: 0, 2: 0, PROFILE: 2, CHALLENGE: 2, LOGOUT: 2, ERROR: 2})
 	if msg.size() != 3 or not msg.has(1) or not msg.has(2) or msg[1][0] != VERSION:
 		return {}
 	var ack: int = msg[2][0]
 	if msg.has(ERROR):
 		var code := _text(_fields(msg[ERROR][0], {1: 2}), 1)
 		return {"ack": ack, "error": code} if not code.is_empty() else {}
-	if msg.has(LOGIN):
-		var profile := _fields(msg[LOGIN][0], {1: 2, 2: 0})
-		if _text(profile, 1).is_empty() or not profile.has(2):
+	if msg.has(LOGOUT):
+		return {"ack": ack, "logged_out": true} if msg[LOGOUT][0].is_empty() else {}
+	if msg.has(PROFILE):
+		var profile := _fields(msg[PROFILE][0], {1: 2, 2: 0, 3: 2})
+		if _text(profile, 1).is_empty() or not profile.has(2) or _text(profile, 3).is_empty():
 			return {}
-		return {"ack": ack, "player_id": _text(profile, 1), "attack": profile[2][0]}
+		return {"ack": ack, "player_id": _text(profile, 1), "attack": profile[2][0], "account": _text(profile, 3)}
 	if not msg.has(CHALLENGE):
 		return {}
 	var battle := _fields(msg[CHALLENGE][0], {1: 2, 2: 0, 3: 0, 4: 2}, 4)

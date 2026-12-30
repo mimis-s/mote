@@ -62,11 +62,16 @@ mote/
 │   ├── bootstrap/
 │   │   ├── node.go                  # 服务装配和启动配置
 │   │   └── rpc.go                   # 内部 RPC 凭证和调用链检查
-│   ├── player/player.go             # 玩家属性和挑战入口
+│   ├── player/player.go             # 登录、玩家属性和挑战入口
+│   ├── repo/
+│   │   ├── repo.go                  # 登录和战斗仓储接口、服务级 DI 注册
+│   │   ├── storage.go               # MongoDB 连接、字段投影与本地角色文件
+│   │   └── repo_test.go             # 仓储权限、角色归属和作用域隔离
 │   ├── battle/battle.go             # 无状态回合制战斗
 │   ├── gateway/
 │   │   ├── server.go                # WebSocket 接入与连接回收
-│   │   ├── session.go               # 游客身份和消息分发
+│   │   ├── session.go               # 登录、登出和消息分发
+│   │   ├── online.go                # 在线归属、顶号与断线清理
 │   │   ├── httpapi/                 # 登录、大厅、回放、健康检查
 │   │   ├── delivery/                # 玩家邮箱、事件寻址、离线认领与消费确认
 │   │   └── ws/                      # 握手、心跳、信封校验、批量分发

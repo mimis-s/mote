@@ -8,3 +8,6 @@ registry:
     addrs: ["127.0.0.1:6379"]
 rpc:
   port: 9102
+player:
+  mongo_uri: "mongodb://127.0.0.1:27017"
+  database: "mote"

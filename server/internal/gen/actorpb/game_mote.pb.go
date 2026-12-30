@@ -29,8 +29,9 @@ func NewPlayerRef(id int64) PlayerRef { return PlayerRef{TypedRef: actor.TypedRe
 
 // PlayerHandler 由目标 Actor 实现，组内、本地跨组和远端共用。
 type PlayerHandler interface {
-	Login(actor.Context, *gamepb.GuestLogin) (*gamepb.GuestProfile, error)
-	Challenge(actor.Context, *gamepb.Challenge) (*gamepb.BattleResult, error)
+	Login(actor.Context, *gamepb.AccountLogin) (*gamepb.PlayerProfile, error)
+	Challenge(actor.Context, *PlayRequest) (*gamepb.BattleResult, error)
+	Deliver(actor.Context, *PlayerEvent) (*DeliveryResult, error)
 }
 
 type motePlayerServer struct {
@@ -52,15 +53,15 @@ func PlayerFactory[T, D any, P interface {
 	return actor.GRPCFactory(create, &PlayerActor_ServiceDesc, NewPlayerActorServer, subscriptions...)
 }
 
-func (r PlayerRef) Login(c actor.Context, in *gamepb.GuestLogin) (*gamepb.GuestProfile, error) {
+func (r PlayerRef) Login(c actor.Context, in *gamepb.AccountLogin) (*gamepb.PlayerProfile, error) {
 	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: PlayerActor_Login_FullMethodName}, in, PlayerHandler.Login,
-		func(ctx context.Context, conn grpc.ClientConnInterface, input *gamepb.GuestLogin) (*gamepb.GuestProfile, error) {
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *gamepb.AccountLogin) (*gamepb.PlayerProfile, error) {
 			return NewPlayerActorClient(conn).Login(ctx, input)
 		})
 	return out, err
 }
 
-func (s *motePlayerServer) Login(ctx context.Context, in *gamepb.GuestLogin) (*gamepb.GuestProfile, error) {
+func (s *motePlayerServer) Login(ctx context.Context, in *gamepb.AccountLogin) (*gamepb.PlayerProfile, error) {
 	var from actor.Role
 	if s.role != nil {
 		from = s.role(ctx)
@@ -71,15 +72,15 @@ func (s *motePlayerServer) Login(ctx context.Context, in *gamepb.GuestLogin) (*g
 	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.Login)
 }
 
-func (r PlayerRef) Challenge(c actor.Context, in *gamepb.Challenge) (*gamepb.BattleResult, error) {
+func (r PlayerRef) Challenge(c actor.Context, in *PlayRequest) (*gamepb.BattleResult, error) {
 	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: PlayerActor_Challenge_FullMethodName}, in, PlayerHandler.Challenge,
-		func(ctx context.Context, conn grpc.ClientConnInterface, input *gamepb.Challenge) (*gamepb.BattleResult, error) {
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *PlayRequest) (*gamepb.BattleResult, error) {
 			return NewPlayerActorClient(conn).Challenge(ctx, input)
 		})
 	return out, err
 }
 
-func (s *motePlayerServer) Challenge(ctx context.Context, in *gamepb.Challenge) (*gamepb.BattleResult, error) {
+func (s *motePlayerServer) Challenge(ctx context.Context, in *PlayRequest) (*gamepb.BattleResult, error) {
 	var from actor.Role
 	if s.role != nil {
 		from = s.role(ctx)
@@ -88,6 +89,25 @@ func (s *motePlayerServer) Challenge(ctx context.Context, in *gamepb.Challenge) 
 		return nil, rpc.Reject(codes.PermissionDenied, "未取得可信调用角色")
 	}
 	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.Challenge)
+}
+
+func (r PlayerRef) Deliver(c actor.Context, in *PlayerEvent) (*DeliveryResult, error) {
+	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: PlayerActor_Deliver_FullMethodName}, in, PlayerHandler.Deliver,
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *PlayerEvent) (*DeliveryResult, error) {
+			return NewPlayerActorClient(conn).Deliver(ctx, input)
+		})
+	return out, err
+}
+
+func (s *motePlayerServer) Deliver(ctx context.Context, in *PlayerEvent) (*DeliveryResult, error) {
+	var from actor.Role
+	if s.role != nil {
+		from = s.role(ctx)
+	}
+	if from < actor.Gateway || from > actor.Public {
+		return nil, rpc.Reject(codes.PermissionDenied, "未取得可信调用角色")
+	}
+	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.Deliver)
 }
 
 // BattleKind 是 Protobuf 服务全名，部署服务和路由策略由 Go 声明。

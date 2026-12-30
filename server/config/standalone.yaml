@@ -2,5 +2,7 @@
 logger:
   level: debug  # 本地联调输出协议和回合细节，改为 info 可关闭。
 registry: {}
+player:
+  directory: "server/data/players"
 gateway:
   listen: "127.0.0.1:8080"

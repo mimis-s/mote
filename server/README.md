@@ -1,6 +1,6 @@
 # 游戏服务端
 
-首版提供游客登录和单人闯关。三个服务使用同一个入口，服务间的调用由 Protobuf 生成。项目代码集中在 `server/`，与[Godot 客户端](../client/README.md)分开，复用仓库根目录的 Go 模块和框架。
+提供登录、顶号、登出和单人闯关。三个服务使用同一个入口，服务间的调用由 Protobuf 生成。项目代码集中在 `server/`，与[Godot 客户端](../client/README.md)分开，复用仓库根目录的 Go 模块和框架。
 
 ## 启动
 
@@ -16,6 +16,36 @@ WebSocket 地址为 `ws://127.0.0.1:8080/ws/v1`。可以直接运行端到端测
 go test -v ./server -run '^TestGame$'
 ```
 
+## 账号与存档
+
+输入账号后点击「登录」或按回车。Player 按账号读取存档，首次登录自动创建角色。账号使用 3–24 个英文字母、数字或下划线，忽略大小写。并发首次登录依靠存储唯一性保证只创建一个角色。
+
+当前仅按账号名识别玩家。知道账号名即可登录并接管该角色，适用于可信测试环境。
+
+- 单点示例在 `server/data/players/` 保存角色文件，已由 Git 忽略。每个账号使用独立文件，临时文件写完后以硬链接发布，需要支持硬链接的本地文件系统。
+- 集群示例在 MongoDB 的 `mote.players` 中保存账号、角色编号、攻击力和创建时间。账号作为主键，玩家编号建立唯一索引。所有 Player 节点必须连接同一数据库。
+- 如需单点使用 MongoDB，将 `standalone.yaml` 中整个 `player` 段换成下方配置。可用 `MOTE_MONGO_URI` 注入含凭据的地址。切换存储需重启，已有文件不会自动迁移。
+
+```yaml
+player:
+  mongo_uri: "mongodb://127.0.0.1:27017"
+  database: mote
+```
+
+### Repo 的读写范围
+
+[Player 服务](internal/player/player.go)在自己的 DI 作用域调用 [repo.RegisterPlayer](internal/repo/repo.go)。Actor 工厂按类型注入三个接口，所有 Player 实例共用一个存储连接池。Gateway 和 Battle 的作用域都无法解析这些接口。
+
+| 注入接口 | 读取范围 | 写入范围 |
+| --- | --- | --- |
+| `repo.Login.LoadOrCreate` | 按账号返回规范化账号、玩家编号、攻击力 | 仅当账号不存在时插入新角色。编号、初始攻击力、创建时间由服务端提供。已有存档不会被覆盖 |
+| `repo.Combat.Attack` | 账号和玩家编号同时匹配时，仅返回攻击力 | 只读。找不到匹配的角色时返回 `repo.ErrNotFound`，不会创号 |
+| `repo.Inbox.Append` | 校验账号与玩家编号，重复时核对通知内容 | 只追加玩家通知，相同玩家和事件编号不能覆盖已有内容 |
+
+[存储实现](internal/repo/storage.go)统一管理 MongoDB 连接、索引和关闭流程。MongoDB 查询通过字段投影限制返回内容，本地文件模式遵循相同的接口约束。三个 Repo 使用独立实现，Actor 拿不到 MongoDB 客户端、集合或通用更新方法。
+
+目前权限边界在 Go 接口层。三个接口都注入 Player Actor，共用同一个 MongoDB 身份。新增业务数据时，按用途定义查询或写入方法，只把需要的接口注入对应 Actor。
+
 ## 一次请求如何执行
 
 ```mermaid
@@ -24,23 +54,49 @@ sequenceDiagram
     participant G as Gateway · Session
     participant P as Player · Keyed
     participant B as Battle · Spread
-    C->>G: GuestLogin (seq=1)
-    G->>P: Login()
-    P-->>G: 玩家编号、攻击力
-    G-->>C: GuestProfile (ack=1)
+    C->>G: AccountLogin (seq=1)
+    G->>P: Login(account)
+    P-->>G: 玩家编号、账号和攻击力
+    G->>G: 绑定会话，关闭同账号的旧连接
+    G-->>C: PlayerProfile (ack=1)
     C->>G: Challenge (seq=2, stage=1)
     G->>P: Challenge()
     P->>B: Fight(关卡, 攻击力)
     B-->>P: 胜负、每回合剩余血量
     P-->>G: BattleResult
     G-->>C: BattleResult (ack=2)
+    C->>G: Logout (seq=3)
+    G-->>C: LoggedOut (ack=3)
 ```
 
 | 服务 | 生命周期与边界 |
 | --- | --- |
-| [Gateway](internal/gateway/session.go) | 一条连接创建一个 Session，断开即销毁。网关用 UID 分配游客编号，同一连接按序处理消息。重新连接会获得新身份 |
-| [Player](internal/player/player.go) | 按玩家 ID 激活，优先访问上次成功的节点。缓存可重建的角色属性，空闲 5 分钟后进入回收范围 |
+| [Gateway](internal/gateway/session.go) | 协议序号跟随连接。登录后按玩家编号进入 Session，业务请求和定向事件共享邮箱。主动登出和断线都会释放本次登录的归属 |
+| [Player](internal/player/player.go) | 按连接编号处理登录和自动创号。挑战按持久化玩家编号寻址，每场战斗从存档读取最新属性，空闲 5 分钟后进入回收范围 |
 | [Battle](internal/battle/battle.go) | 8 个无状态实例分担请求。一次挑战对应一场战斗，用请求编号标识战斗。玩家先攻，敌方存活才反击 |
+
+### 顶号
+
+[在线表](internal/gateway/online.go)在单点使用本地映射，集群使用 `registry.redis` 和注册域前缀。登录成功后原子替换登录令牌，向旧连接发送 WebSocket 关闭码 `4001`。旧连接清理时只删除与自身令牌匹配的记录。
+
+集群通过 Redis 发布订阅通知旧网关。即使漏掉通知，旧会话下一次请求也会因令牌不匹配被拒绝。每次校验成功续期 180 秒，连接空闲 120 秒后断开。被顶连接仅等待关闭握手，最多 1 秒。集群通过玩家锁串行化请求、交接和离线投递。单次处理上限 5 秒，锁有效期 15 秒，释放时校验持有者。
+
+### 玩家定向事件
+
+默认不连接 NATS。启动前在消费或发布消息的节点设置 `MOTE_NATS_URL`，例如 PowerShell 的 `$env:MOTE_NATS_URL="nats://127.0.0.1:4222"`。使用开启 JetStream 的 NATS。各节点的 `mq.namespace` 和副本设置须一致，不同环境使用不同命名空间。集群默认 3 副本，同机单台 NATS 在参与消息收发的节点配置以下内容。
+
+```yaml
+mq:
+  namespace: mote.dev
+  replicas: 1
+```
+
+- 通过 `mq.PublishTargeted(ctx, playerID, player.PlayerNotice{Account: account, Text: text}, eventID)` 发布可靠通知。使用规范化账号，重试复用原始事件编号。
+- [消费网关](internal/gateway/delivery.go)在玩家锁内查询 Redis。在线记录包括网关进程、租约代次、连接和登录代次。跨网关投递先释放锁，通过注册中心校验目标，再用 gRPC 转交。接收方在自己的玩家邮箱里复查完整归属。只有明确换代才立即重查一次。
+- 确认离线时，消费网关在临时玩家邮箱内持锁调用 Player。空闲邮箱由运行时回收。归属不明或 RPC 结果未知时交由 JetStream 重投，默认 1 秒间隔、最多 210 次，耗尽后进入失败流。
+- [PlayerNotice](internal/player/event.go) 按 `(PlayerID, EventID)` 幂等写入 MongoDB 的 `player_inbox` 或本地 `notice_*.json`。原消费者在写入成功或确认内容相同后 ACK。通知持久化与客户端展示独立，本次未新增 Godot 通知协议。
+
+安装 `nats-server` 后运行 `go test -v ./server -run '^TestPlayerDelivery$'`，验证在线、跨网关、重连、重复和离线投递。
 
 ### 调试业务日志
 
@@ -50,7 +106,7 @@ VS Code 按 F5 后在「调试控制台」看服务端日志，命令行启动�
 | --- | --- |
 | Godot · 网络 | 找到发送的 `seq` 和返回的 `ack`，查看消息字节数和往返耗时 `rtt_ms` |
 | Gateway | 按 `player_id` 和 `seq` 找到上行的 `request_id`，下行记录 `ack` 和从读取完成到写入完成的 `elapsed`。两端的 `bytes` 都包含 Protobuf 信封，不含 WebSocket 帧头、TLS 和 TCP 开销 |
-| Player | 按 `request_id` 查看 `Challenge`、调用 Battle 的 `FightRequest` 和返回的 `BattleResult`，`data` 保存对应协议正文。空的 `GuestLogin` 显示为 `{}` |
+| Player | 按 `request_id` 查看 `Challenge`、调用 Battle 的 `FightRequest` 和返回的 `BattleResult`。登录日志的 `created` 表示本次是否自动创建了角色 |
 | Battle | 同一请求记录战斗开始、逐回合血量和最终结果。本版本的 `battle_id` 等于该次挑战的 `request_id` |
 | Godot · 战斗播放 | 用 `battle_id` 核对每回合。点击回看只产生本地播放日志 |
 
@@ -61,7 +117,7 @@ VS Code 按 F5 后在「调试控制台」看服务端日志，命令行启动�
 每条二进制帧传一个 [ClientEnvelope](../proto/mote/public/v1/game.proto)，上限 4 KiB。服务端返回同一文件定义的 `ServerEnvelope`。版本固定为 1，序号从 1 递增，`ack` 对应本次请求序号。下面用 Protobuf 文本格式展示两次请求，实际传输用二进制。
 
 ```protobuf
-version: 1 seq: 1 guest_login {}
+version: 1 seq: 1 login { account: "hero_1" }
 ```
 
 ```protobuf
@@ -71,11 +127,12 @@ version: 1 seq: 2 challenge { stage: 1 }
 - 玩家初始攻击力为 20，支持关卡 1、2、3。第 1 关胜利时共 3 回合，剩余 70 点生命。第 3 关会在第 4 回合落败。
 - 业务编号在服务端用 `int64`，对客户端返回十进制字符串。客户端不能传入玩家编号、属性或内部 RPC 标头。
 - 版本或序号错误返回 `BAD_VERSION`、`BAD_SEQUENCE`，不推进序号。未登录、重复登录和无效关卡分别返回 `LOGIN_REQUIRED`、`ALREADY_LOGGED_IN`、`INVALID_ARGUMENT`。文本帧或损坏的 Protobuf 会关闭连接。
-- 当前只返回本局逐回合记录。正式账号、跨连接恢复、持久化存档和历史回放尚未接入。
+- 登录只需传入账号，格式错误返回 `INVALID_ARGUMENT`。登出使用 `logout {}`。
+- 重新登录可恢复角色资料。当前战斗记录只在本次连接内回看。
 
 ## 同机三进程
 
-本地先运行 Redis，地址为 `127.0.0.1:6379`。在三个终端中分别启动服务。Gateway 独占 WebSocket 端口，Player 和 Battle 分别监听内部端口 9102、9103。
+本地先运行 Redis 和 MongoDB，默认地址分别为 `127.0.0.1:6379` 和 `127.0.0.1:27017`。在三个终端中分别启动服务。Gateway 独占 WebSocket 端口。Gateway、Player 和 Battle 分别监听内部端口 9101、9102、9103。
 
 ```sh
 go run ./server --mode cluster --services battle --config server/config/battle.yaml
@@ -83,7 +140,7 @@ go run ./server --mode cluster --services player --config server/config/player.y
 go run ./server --mode cluster --services gateway --config server/config/gateway.yaml
 ```
 
-[启动装配](internal/bootstrap/node.go)在所有节点登记完整声明，只启动所选服务。单点走进程内调用，跨进程由 Registry、Router 和 gRPC 处理。此版本只使用同步调用。
+[启动装配](internal/bootstrap/node.go)在所有节点登记完整声明，只启动所选服务。单点走进程内调用，跨进程由 Registry、Router 和 gRPC 处理。定向事件可按需启用 JetStream。
 
 未设置 `MOTE_RPC_TLS_DIR` 时，内部 RPC 只允许可信开发机的回环连接。同机模式无法鉴别本机进程身份。跨主机时，每个进程用该变量指定独立目录，提供 `ca.crt`、`tls.crt` 和 `tls.key`，使用集群专用 CA。每个服务一个进程，证书 CN 分别为 `gateway`、`player`、`battle`，服务端证书的 SAN 必须覆盖 `registry.endpoint` 中的 IP 或域名。修改配置中的注册中心、节点地址和网关监听地址，外部 WSS 由反向代理终止 TLS。[RPC 身份和调用链检查](internal/bootstrap/rpc.go)
 
@@ -94,6 +151,7 @@ go run ./server --mode cluster --services gateway --config server/config/gateway
 ```sh
 protoc -I proto --go_out=. --go_opt=module=github.com/mimis-s/mote proto/mote/public/v1/game.proto
 protoc -I proto -I server/proto --go_out=. --go_opt=module=github.com/mimis-s/mote --go-grpc_out=. --go-grpc_opt=module=github.com/mimis-s/mote --mote_out=. --mote_opt=module=github.com/mimis-s/mote server/proto/game.proto
+protoc -I proto -I server/proto --go_out=. --go_opt=module=github.com/mimis-s/mote --go-grpc_out=. --go-grpc_opt=module=github.com/mimis-s/mote server/proto/relay.proto
 ```
 
-[端到端测试](game_test.go)使用真实 WebSocket 和 gRPC，在本机验证单点、三进程和三进程双向 TLS。测试使用临时证书和内存 Redis 模拟服务。
+[端到端测试](game_test.go)使用真实 WebSocket 和 gRPC，在本机验证单点、双 Gateway 跨进程顶号和双向 TLS。测试使用临时角色目录、临时证书和内存 Redis 模拟服务。

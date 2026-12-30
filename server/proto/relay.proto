@@ -1,0 +1,15 @@
+syntax = "proto3";
+package mote.game.v1;
+option go_package = "github.com/mimis-s/mote/server/internal/gen/actorpb";
+
+import "game.proto";
+
+// 网关之间只允许一次转交。接收方重新校验玩家归属，不能继续转发。
+service Session {
+  rpc Forward(ForwardRequest) returns (DeliveryResult);
+}
+
+message ForwardRequest {
+  string owner = 1;
+  PlayerEvent message = 2;
+}

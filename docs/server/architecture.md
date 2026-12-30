@@ -78,11 +78,11 @@ Gateway 经玩家邮箱调用 HeroActor，HeroActor 再调用 BagActor 时，背
 
 ## 3. 账号、选区与重连
 
-未登录请求由 HTTP 入口处理。注册按唯一登录名创建账号，登录查验通过后交由 AccountActor 签发会话。建角校验当前账号、区服状态与区内重名约束。WebSocket 握手成功后创建 SessionActor，收到 `EnterWorld` 后重新核对角色归属与区服，再由 PlayerActor 请求 RealmActor 分配地图。客户端不能指定出生点或目标 Actor。
+当前 Godot 客户端通过 WebSocket 发送账号名。Player 查询已有角色，仅在账号不存在时创建角色。Gateway 绑定返回的玩家编号，替换同账号的旧连接。目前没有校验账号归属，适合可信环境联调。
 
-**原生客户端会话规划。** 当前 Godot 客户端通过 WebSocket 发送游客登录消息，身份只在连接期间有效。正式账号接入后，服务端签发会话并验证有效期，凭据不写入 URL 或日志。登录按来源和账号限速，密码使用成熟库做带盐哈希。
+后续规划包括按来源和账号限速、选区和多角色。收到 `EnterWorld` 后重新核对角色归属与区服，再由 PlayerActor 请求 RealmActor 分配地图。客户端不能指定出生点或目标 Actor。
 
-[当前 Godot 登录流程](../client/architecture.md) · [已实现的游客协议](../../proto/mote/public/v1/game.proto)
+[当前 Godot 登录流程](../client/architecture.md) · [已实现的登录协议](../../proto/mote/public/v1/game.proto)
 
 **重复登录与重连。** 暂定一个账号全服同时控制一个角色。客户端可连接任意 Gateway。新连接通过角色校验后按[会话交接规则](deployment.md#登录与离线处理)接管，更新连接代次并关闭旧连接。旧连接迟到的输入和断开事件按代次丢弃。改选其他角色时，先让原角色离图并完成存档，再放行新角色。
 
@@ -100,9 +100,13 @@ Gateway 经玩家邮箱调用 HeroActor，HeroActor 再调用 BagActor 时，背
 
 ## 5. MongoDB 与状态恢复
 
+当前角色保存在 `players` 集合中。Player 服务在自己的 DI 作用域注册[业务 Repo](../../server/README.md#repo-的读写范围)。登录时可以读取角色资料和创建新角色，挑战时按账号和玩家编号只读攻击力。Gateway 与 Battle 不访问角色存储。
+
+以下是后续多角色、区服和回放功能的集合规划。
+
 | 集合 | 主要字段和索引 |
 | --- | --- |
-| `accounts` | 登录名唯一，密码哈希、登录代次、创建时间 |
+| `accounts` | 登录名唯一，登录代次、创建时间 |
 | `sessions` | 会话摘要唯一，账号 ID、撤销时间、过期时间。过期字段建 TTL 索引 |
 | `realms` | 区服 ID、开放状态、出生地图模板 |
 | `characters` | `(realm_id, name)` 唯一，`(account_id, realm_id)` 查询索引，持久地图、位置、版本、比赛返回点 |
