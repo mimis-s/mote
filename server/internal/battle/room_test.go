@@ -3,6 +3,7 @@ package battle
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -10,6 +11,38 @@ import (
 	"github.com/mimis-s/mote/server/internal/contest"
 	"github.com/mimis-s/mote/server/internal/gen/gamepb"
 )
+
+func TestCompactMapSpawn(t *testing.T) {
+	// 逐一检查所有席位，避免恰好抽到中心出生点时掩盖边缘玩家看不到人的问题。
+	for seed := range uint32(32) {
+		r := room{seed: seed, humans: map[int64]*fighter{1: {id: 1}}}
+		r.start(time.Unix(100, 0), contest.Capacity-1)
+		if r.radius() != mapSize/2 || len(r.actors) != contest.Capacity {
+			t.Fatal("初始安全圈或人数错误")
+		}
+		for _, f := range r.actors {
+			if math.Hypot(f.x-mapSize/2, f.y-mapSize/2) > float64(r.radius()) {
+				t.Fatalf("席位 %d 出生在圈外", f.id)
+			}
+			nearby := 0
+			for _, other := range r.actors {
+				if other == f {
+					continue
+				}
+				d := math.Hypot(f.x-other.x, f.y-other.y)
+				if d < 500 {
+					t.Fatalf("席位 %d 和 %d 相距不足 5 米", f.id, other.id)
+				}
+				if d <= 1900 {
+					nearby++
+				}
+			}
+			if nearby < 2 {
+				t.Fatalf("席位 %d 周围 19 米以内只有 %d 人", f.id, nearby)
+			}
+		}
+	}
+}
 
 func TestRoomClock(t *testing.T) {
 	r, _ := newRoom(context.Background(), 101, nil)
@@ -53,7 +86,7 @@ func TestRoomClock(t *testing.T) {
 	f.x, f.y = 0, 0
 	r.humans[2].x, r.humans[2].y = mapSize/2, mapSize/2
 	r.advance(at.Add(60 * time.Second))
-	if f.hp != 0 || r.radius() != 70000 {
+	if f.hp != 0 || r.radius() != initialRadius*70/100 {
 		t.Fatal("缩圈或淘汰错误", r.radius(), f.hp)
 	}
 	for _, p := range r.actors {
@@ -71,8 +104,8 @@ func TestFinalCircle(t *testing.T) {
 	now := time.Now()
 	r := room{phase: gamepb.MatchPhase_PLAYING, started: now, tick: 5999,
 		actors: []*fighter{
-			{id: 1, x: 100005, y: 100000, hp: 20},
-			{id: 2, x: 100001, y: 100000, hp: 20},
+			{id: 1, x: mapSize/2 + 5, y: mapSize / 2, hp: 20},
+			{id: 2, x: mapSize/2 + 1, y: mapSize / 2, hp: 20},
 		},
 	}
 	r.advance(now.Add(300 * time.Second))

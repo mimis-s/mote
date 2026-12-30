@@ -16,8 +16,10 @@ import (
 const (
 	reconnectGrace = contest.Grace
 	step           = 50 * time.Millisecond
-	mapSize        = 200000 // 厘米，边长两公里。
-	speed          = 600    // 每秒移动六米。
+	mapSize        = 16000 // 联调地图边长 160 米，坐标单位为厘米。
+	initialRadius  = mapSize / 2
+	spawnRadius    = initialRadius * 7 / 10 // 开局留出移动空间，避免角色贴着地图边缘出生。
+	speed          = 600                    // 每秒移动六米。
 )
 
 type room struct {
@@ -167,10 +169,13 @@ func (r *room) start(now time.Time, bots int) {
 	}
 	rng := rand.New(rand.NewPCG(uint64(r.seed), 1))
 	rng.Shuffle(seats, func(i, j int) { r.actors[i], r.actors[j] = r.actors[j], r.actors[i] })
-	// 分扇区随机落位，所有参与者空装、满血开局。
+	// 用黄金角沿圆盘均匀布点，避免纯随机出生造成大片空地或多人重叠。
+	// 地图种子决定整体朝向和座位顺序，真人、机器人共用同一组出生点。
+	rotation := rng.Float64() * 2 * math.Pi
+	goldenAngle := math.Pi * (3 - math.Sqrt(5))
 	for i, f := range r.actors {
-		angle := (float64(i) + rng.Float64()*0.7) * 2 * math.Pi / float64(seats)
-		radius := 15000 + rng.Float64()*75000
+		angle := rotation + float64(i)*goldenAngle
+		radius := spawnRadius * math.Sqrt((float64(i)+0.5)/float64(seats))
 		f.x, f.y = mapSize/2+radius*math.Cos(angle), mapSize/2+radius*math.Sin(angle)
 		f.hp = 100
 	}
@@ -178,7 +183,7 @@ func (r *room) start(now time.Time, bots int) {
 
 // 每轮预留 30 秒移动，再用 30 秒收缩到下一圈。
 func (r *room) radius() uint32 {
-	radii := [...]uint32{100000, 70000, 44000, 22000, 8000, 0}
+	radii := [...]uint32{initialRadius, initialRadius * 70 / 100, initialRadius * 44 / 100, initialRadius * 22 / 100, initialRadius * 8 / 100, 0}
 	i := int(r.tick / 1200)
 	if i >= len(radii)-1 {
 		return 0

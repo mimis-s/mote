@@ -1,4 +1,4 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=9 format=3]
 
 [ext_resource type="Script" path="res://main.gd" id="1"]
 [ext_resource type="Script" path="res://net/gateway.gd" id="2"]
@@ -6,6 +6,8 @@
 
 [ext_resource type="Script" path="res://backdrop.gd" id="4"]
 [ext_resource type="PackedScene" path="res://login.tscn" id="5"]
+[ext_resource type="Script" path="res://survival.gd" id="6"]
+[ext_resource type="Script" path="res://field.gd" id="7"]
 
 [sub_resource type="SystemFont" id="Font"]
 font_names = PackedStringArray("Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei")
@@ -26,7 +28,7 @@ script = ExtResource("2")
 scale = Vector2(3, 3)
 script = ExtResource("4")
 
-[node name="Arena" type="Node2D" parent="."]
+[node name="Arena" type="Node2D" parent="." groups=["training"]]
 scale = Vector2(3, 3)
 script = ExtResource("3")
 
@@ -101,7 +103,7 @@ theme_override_colors/font_color = Color(0.63, 0.77, 0.79, 1)
 horizontal_alignment = 2
 vertical_alignment = 1
 
-[node name="Hero" type="Label" parent="."]
+[node name="Hero" type="Label" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 46.0
 offset_top = 91.0
@@ -114,7 +116,7 @@ theme_override_colors/font_color = Color(0.96, 0.95, 0.85, 1)
 horizontal_alignment = 0
 vertical_alignment = 1
 
-[node name="HeroHP" type="Label" parent="."]
+[node name="HeroHP" type="Label" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 195.0
 offset_top = 91.0
@@ -127,7 +129,7 @@ theme_override_colors/font_color = Color(0.45, 0.94, 0.77, 1)
 horizontal_alignment = 2
 vertical_alignment = 1
 
-[node name="Monster" type="Label" parent="."]
+[node name="Monster" type="Label" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 824.0
 offset_top = 91.0
@@ -140,7 +142,7 @@ theme_override_colors/font_color = Color(0.96, 0.95, 0.85, 1)
 horizontal_alignment = 0
 vertical_alignment = 1
 
-[node name="EnemyHP" type="Label" parent="."]
+[node name="EnemyHP" type="Label" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 986.0
 offset_top = 91.0
@@ -153,7 +155,7 @@ theme_override_colors/font_color = Color(1, 0.79, 0.44, 1)
 horizontal_alignment = 2
 vertical_alignment = 1
 
-[node name="HeroBarBack" type="ColorRect" parent="."]
+[node name="HeroBarBack" type="ColorRect" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 44.0
 offset_top = 131.0
@@ -162,7 +164,7 @@ offset_bottom = 145.0
 color = Color(0.047, 0.102, 0.149, 1)
 mouse_filter = 2
 
-[node name="HeroBar" type="ColorRect" parent="."]
+[node name="HeroBar" type="ColorRect" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 46.0
 offset_top = 133.0
@@ -171,7 +173,7 @@ offset_bottom = 143.0
 color = Color(0.45, 0.94, 0.77, 1)
 mouse_filter = 2
 
-[node name="EnemyBarBack" type="ColorRect" parent="."]
+[node name="EnemyBarBack" type="ColorRect" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 822.0
 offset_top = 131.0
@@ -180,7 +182,7 @@ offset_bottom = 145.0
 color = Color(0.047, 0.102, 0.149, 1)
 mouse_filter = 2
 
-[node name="EnemyBar" type="ColorRect" parent="."]
+[node name="EnemyBar" type="ColorRect" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 824.0
 offset_top = 133.0
@@ -189,7 +191,7 @@ offset_bottom = 143.0
 color = Color(1, 0.79, 0.44, 1)
 mouse_filter = 2
 
-[node name="Round" type="Label" parent="."]
+[node name="Round" type="Label" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 406.0
 offset_top = 94.0
@@ -202,7 +204,7 @@ theme_override_colors/font_color = Color(1, 0.79, 0.44, 1)
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="StageName" type="Label" parent="."]
+[node name="StageName" type="Label" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 385.0
 offset_top = 127.0
@@ -217,7 +219,7 @@ theme_override_colors/font_color = Color(0.96, 0.95, 0.85, 1)
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="MessageBackground" type="ColorRect" parent="."]
+[node name="MessageBackground" type="ColorRect" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 0.0
 offset_top = 459.0
@@ -226,7 +228,7 @@ offset_bottom = 516.0
 color = Color(0.05, 0.11, 0.15, 0.8)
 mouse_filter = 2
 
-[node name="Notice" type="Label" parent="."]
+[node name="Notice" type="Label" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 24.0
 offset_top = 459.0
@@ -239,7 +241,7 @@ theme_override_colors/font_color = Color(0.96, 0.95, 0.85, 1)
 horizontal_alignment = 1
 vertical_alignment = 1
 
-[node name="Toolbar" type="ColorRect" parent="."]
+[node name="Toolbar" type="ColorRect" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 0.0
 offset_top = 516.0
@@ -248,7 +250,7 @@ offset_bottom = 648.0
 color = Color(0.047, 0.102, 0.149, 1)
 mouse_filter = 2
 
-[node name="Line" type="ColorRect" parent="."]
+[node name="Line" type="ColorRect" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 0.0
 offset_top = 516.0
@@ -257,7 +259,7 @@ offset_bottom = 517.0
 color = Color(0.26, 0.39, 0.42, 1)
 mouse_filter = 2
 
-[node name="Path" type="Label" parent="."]
+[node name="Path" type="Label" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 42.0
 offset_top = 550.0
@@ -270,7 +272,7 @@ theme_override_colors/font_color = Color(0.63, 0.77, 0.79, 1)
 horizontal_alignment = 0
 vertical_alignment = 1
 
-[node name="Stage1" type="Button" parent="."]
+[node name="Stage1" type="Button" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 146.0
 offset_top = 550.0
@@ -280,7 +282,7 @@ theme_override_fonts/font = SubResource("Font")
 theme_override_font_sizes/font_size = 19
 text = "01   林地"
 
-[node name="Stage2" type="Button" parent="."]
+[node name="Stage2" type="Button" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 306.0
 offset_top = 550.0
@@ -290,7 +292,7 @@ theme_override_fonts/font = SubResource("Font")
 theme_override_font_sizes/font_size = 19
 text = "02   溪谷"
 
-[node name="Stage3" type="Button" parent="."]
+[node name="Stage3" type="Button" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 466.0
 offset_top = 550.0
@@ -300,7 +302,7 @@ theme_override_fonts/font = SubResource("Font")
 theme_override_font_sizes/font_size = 19
 text = "03   遗迹"
 
-[node name="Replay" type="Button" parent="."]
+[node name="Replay" type="Button" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 691.0
 offset_top = 550.0
@@ -310,7 +312,7 @@ theme_override_fonts/font = SubResource("Font")
 theme_override_font_sizes/font_size = 19
 text = "回看本局"
 
-[node name="Action" type="Button" parent="."]
+[node name="Action" type="Button" parent="." groups=["training"]]
 layout_mode = 0
 offset_left = 874.0
 offset_top = 550.0
@@ -319,6 +321,32 @@ offset_bottom = 612.0
 theme_override_fonts/font = SubResource("Font")
 theme_override_font_sizes/font_size = 19
 text = "发起挑战"
+
+[node name="Survival" type="Control" parent="."]
+clip_contents = true
+layout_mode = 0
+offset_top = 68.0
+offset_right = 1152.0
+offset_bottom = 648.0
+script = ExtResource("6")
+
+[node name="Field" type="Control" parent="Survival"]
+layout_mode = 0
+offset_right = 1152.0
+offset_bottom = 580.0
+mouse_filter = 2
+script = ExtResource("7")
+
+[node name="Back" type="Button" parent="."]
+visible = false
+layout_mode = 0
+offset_left = 207.0
+offset_top = 14.0
+offset_right = 345.0
+offset_bottom = 54.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 16
+text = "‹   返回大厅"
 
 [node name="Logout" type="Button" parent="."]
 layout_mode = 0

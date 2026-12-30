@@ -12,11 +12,16 @@ const MINT := Color("78ebca")
 var stage := 1  # 当前选中的关卡。
 var last_battle := {}  # 仅保留本次会话中最近一次挑战的结果。
 var busy := false  # 等待响应或播放战斗时禁止重复提交。
+var training := false  # 单人挑战与实时大厅共用外围连接。
 var playback := 0  # 切换会话时作废尚未结束的播放。
 var messages: Array[String] = []  # 本次登录最近收到的通知，最新的在前。
 
 
 func _ready() -> void:
+	_skin($Back, false)
+	$Back.pressed.connect(_training.bind(false))
+	$Survival.training_requested.connect(_training.bind(true))
+	$Survival.lock_changed.connect(_controls)
 	for i in range(stages.size()):
 		stages[i].pressed.connect(_select.bind(i + 1))
 	$Action.pressed.connect(_action)
@@ -43,7 +48,24 @@ func _ready() -> void:
 	gateway.notice_received.connect(_notice_received)
 	gateway.failed.connect(_failed)
 	_select(1)
+	_training(false)
 	$Login/Name.grab_focus()
+
+
+func _training(enabled: bool) -> void:
+	training = enabled
+	for item in get_children():
+		if item.is_in_group("training"):
+			item.visible = enabled
+	arena.set_process(enabled)
+	$Survival.visible = not enabled
+	$Title.visible = not enabled
+	$Back.visible = enabled
+	$Inbox.position = Vector2(44, 466) if enabled else Vector2(310, 559)
+	$Messages.hide()
+	$Backdrop.stage = stage if enabled else 1
+	if enabled:
+		_select(stage)
 
 
 func _skin(button: Button, primary: bool, selected := false) -> void:
@@ -75,10 +97,16 @@ func _skin(button: Button, primary: bool, selected := false) -> void:
 
 func _controls(locked: bool) -> void:
 	busy = locked
+	var fighting: bool = $Survival/Field.active
+	$Title.text = $Survival.MODES[$Survival.mode - 1] if fighting else "雾 林 试 炼"
+	$Inbox.visible = not messages.is_empty() and not fighting
+	if fighting:
+		$Messages.hide()
 	$Action.disabled = locked or not gateway.online
 	$Logout.disabled = $Action.disabled and not gateway.is_reconnecting()
 	$Logout.text = "取消重连" if gateway.is_reconnecting() else "登出"
 	$Replay.disabled = $Action.disabled or last_battle.is_empty()
+	$Back.disabled = $Action.disabled
 	for button in stages:
 		button.disabled = $Action.disabled
 	$Login/Submit.disabled = locked
@@ -153,9 +181,13 @@ func _logged_in(profile: Dictionary) -> void:
 	$Status.modulate = MINT
 	_controls(false)
 	_select(stage)
+	_training(training)
+	if not training:
+		$Survival.restore(profile.player_id)
 
 
 func _reconnecting(attempt: int, total: int) -> void:
+	$Survival.suspend()
 	playback += 1
 	last_battle = {}
 	_controls(true)
@@ -166,6 +198,8 @@ func _reconnecting(attempt: int, total: int) -> void:
 
 
 func _failed(reason: String) -> void:
+	$Survival.reset()
+	_training(false)
 	messages.clear()
 	$Messages.hide()
 	$Messages/History.clear()
@@ -187,7 +221,7 @@ func _notice_received(_event_id: String, text: String) -> void:
 	messages.push_front(text)
 	if messages.size() > 100:
 		messages.pop_back()
-	$Inbox.show()
+	$Inbox.visible = not $Survival/Field.active
 	_refresh_inbox()
 
 

@@ -81,11 +81,14 @@ func _run() -> void:
 	if not await _wait_idle() or not scene.gateway.online:
 		return _fail(scene.get_node("Login/Hint").text)
 	print("首次登录自动创建角色通过")
+	if not scene.get_node("Survival").visible or scene.gateway._seq != 2:
+		return _fail("登录后未进入大厅或未查询当前比赛")
+	scene.get_node("Survival/Solo").pressed.emit()
 	if args.has("--idle"):
 		# 跨过网关的 120 秒读超时，检查原连接未被自动重连悄悄替换。
 		var original: WebSocketPeer = scene.gateway._socket
 		await create_timer(130.0).timeout
-		if not scene.gateway.online or scene.gateway._socket != original or scene.gateway._seq != 1:
+		if not scene.gateway.online or scene.gateway._socket != original or scene.gateway._seq != 2:
 			return _fail("空闲期间连接被替换或心跳占用了业务序号")
 		print("空闲 130 秒后仍持有原连接，业务序号未变化")
 	for stage in [1, 2, 3]:
@@ -180,6 +183,7 @@ func _run() -> void:
 	if other.gateway.online or other.gateway.is_reconnecting() or not other.get_node("Login").visible \
 			or other.get_node("Login/Hint").text != "账号已在其他设备登录":
 		return _fail("旧设备未停止重连")
+	scene.get_node("Survival/Solo").pressed.emit()
 	scene.get_node("Action").pressed.emit()
 	if not await _wait_idle() or not scene.gateway.online or scene.last_battle.get("stage") != 1:
 		return _fail("旧设备抢回了新设备的会话")

@@ -4,11 +4,11 @@
 
 | 目录 | 内容 |
 | --- | --- |
-| [server/](server/README.md) | Go 游戏服务端。Gateway 管理登录、顶号和登出，Player 负责创号和角色存储，Battle 计算闯关结果 |
-| [client/](client/README.md) | Godot 4.8 原生客户端，支持首次登录自动创号、关卡挑战和本局回看 |
+| [server/](server/README.md) | Go 游戏服务端。Gateway 维护会话，Player 管理角色，Match 自主匹配，Battle 处理实时战斗和单人挑战 |
+| [client/](client/README.md) | Godot 4.8 原生客户端，支持登录大厅、真人匹配、KCP 实时对局、单人挑战和本局回看 |
 | [proto/mote/public/](proto/mote/public/v1/) | 服务端与 Godot 客户端共享的 Protobuf 消息 |
 
-在仓库根目录运行 `go run ./server`，默认单点启动三个服务，网关地址为 `ws://127.0.0.1:8080/ws/v1`。用 Godot 导入 [client/project.godot](client/project.godot) 后按 F5 运行游戏。[消息示例与集群启动](server/README.md) · [端到端测试](server/game_test.go)
+本机启动 Redis 后，在仓库根目录运行 `go run ./server`，默认单点启动四个服务，网关地址为 `ws://127.0.0.1:8080/ws/v1`。用 Godot 导入 [client/project.godot](client/project.godot) 后按 F5 运行游戏。[消息示例与集群启动](server/README.md) · [端到端测试](server/game_test.go)
 
 ## 通用框架
 

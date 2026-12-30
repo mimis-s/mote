@@ -5,6 +5,10 @@ signal logged_out
 signal reconnecting(attempt: int, total: int)
 signal battle_received(battle: Dictionary)
 signal notice_received(event_id: String, text: String)
+signal match_ready(room: String)
+signal match_status(status: Dictionary)
+signal match_info(info: Dictionary)
+signal match_error(code: String)
 signal failed(reason: String)
 
 const Codec := preload("res://net/game_codec.gd")
@@ -62,6 +66,16 @@ func challenge(stage: int) -> void:
 		_send(Codec.challenge(_seq + 1, stage), "ReqChallenge")
 
 
+func request_match(action: int, mode := 0, room := "") -> void:
+	if online and _deadline == 0:
+		_send(Codec.match_request(_seq + 1, action, mode, room), "ReqMatch")
+
+
+func get_match() -> void:
+	if online and _deadline == 0:
+		_send(Codec.get_match(_seq + 1), "ReqGetMatch")
+
+
 func logout() -> void:
 	if is_reconnecting():
 		_disconnect("")
@@ -109,6 +123,11 @@ func _process(_delta: float) -> void:
 
 
 func _receive(msg: Dictionary, size_bytes: int) -> void:
+	if msg.has("ready_id") and online:
+		if _protocol != "ReqLogout":
+			_log("收到下行 protocol=RespMatchReady match_id=%s bytes=%d" % [msg.ready_id, size_bytes])
+			match_ready.emit(msg.ready_id)
+		return
 	if msg.has("event_id") and online:
 		if _protocol == "ReqLogout":
 			return  # 登出已在途，留到下次登录补发。
@@ -134,6 +153,9 @@ func _receive(msg: Dictionary, size_bytes: int) -> void:
 	_deadline = 0
 	if msg.has("error"):
 		_log("收到下行 protocol=RespError %s code=%s" % [stats, msg.error])
+		if _protocol in ["ReqMatch", "ReqGetMatch"] and msg.error in ["INVALID_ARGUMENT", "UNAVAILABLE"]:
+			match_error.emit(msg.error)
+			return
 		if is_reconnecting() and msg.error == "UNAVAILABLE":
 			_network_failure("服务暂不可用")
 			return
@@ -157,6 +179,12 @@ func _receive(msg: Dictionary, size_bytes: int) -> void:
 		_log("收到下行 protocol=RespLogin %s attack=%d" % [stats, msg.attack])
 		online = true
 		logged_in.emit(msg)
+	elif online and _protocol == "ReqMatch" and msg.has("status"):
+		_log("收到下行 protocol=RespMatch %s phase=%d" % [stats, msg.status.phase])
+		match_status.emit(msg.status)
+	elif online and _protocol == "ReqGetMatch" and msg.has("info"):
+		_log("收到下行 protocol=RespGetMatch %s phase=%d" % [stats, msg.info.phase])
+		match_info.emit(msg.info)
 	elif online and _protocol == "ReqChallenge" and msg.get("stage") == _stage:
 		_log("收到下行 protocol=RespChallenge %s battle_id=%s stage=%d won=%s rounds=%d" % [
 			stats, msg.battle_id, msg.stage, msg.won, msg.rounds.size()])
