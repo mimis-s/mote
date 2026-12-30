@@ -115,6 +115,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	defer s.handlers.Done()
 	conn, err := upgrade.Upgrade(w, r, nil)
 	if err != nil {
+		s.log.Debug("WebSocket 握手失败", "error", err)
 		return
 	}
 	defer conn.Close()
@@ -123,52 +124,91 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	id, err := uid.New()
 	if err != nil {
+		s.log.Error("分配游客编号失败", "error", err)
 		return
 	}
 	ref := actor.Ref{Kind: SessionKind, ID: int64(id)}
+	log := s.log.With("player_id", ref.ID)
 	if err := s.rt.Create(s.ctx, ref); err != nil {
+		log.Warn("创建会话失败", "error", err)
 		return
 	}
+	log.Info("客户端已连接")
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		if err := s.rt.Destroy(ctx, ref); err != nil && !errors.Is(err, actor.ErrClosed) {
-			s.log.Warn("会话释放失败", "player_id", id, "error", err)
+			log.Warn("会话释放失败", "error", err)
 		}
+		log.Info("客户端已断开")
 	}()
 	conn.SetReadLimit(4096)
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Minute))
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
+			log.Debug("WebSocket 读取结束", "error", err)
 			return
 		}
+		// 统计 WebSocket 消息体的实际长度，包含信封，排除帧头和传输层开销。
+		start := time.Now()
 		if kind != websocket.BinaryMessage {
+			log.Warn("拒绝非二进制上行消息", "bytes", len(data))
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseUnsupportedData, "protobuf only"), time.Now().Add(time.Second))
 			return
 		}
 		in := new(gamepb.ClientEnvelope)
 		if err := proto.Unmarshal(data, in); err != nil {
+			log.Warn("上行协议解码失败", "bytes", len(data), "error", err)
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInvalidFramePayloadData, "invalid protobuf"), time.Now().Add(time.Second))
 			return
 		}
-		out := s.dispatch(ref, in)
+		// 在入口分配整条调用链的编号，让进入邮箱之前的日志也能关联到 Player 和 Battle。
+		requestID, err := uid.New()
+		var out *gamepb.ServerEnvelope
+		if err != nil {
+			log.Warn("上行请求发号失败", "seq", in.Seq, "bytes", len(data), "error", err)
+			out = failure(in.Seq, "UNAVAILABLE")
+		} else {
+			if log.Enabled(s.ctx, slog.LevelDebug) {
+				log.Debug("收到上行", "seq", in.Seq, "request_id", int64(requestID), "protocol", bodyName(in), "bytes", len(data))
+			}
+			out = s.dispatch(actor.Request{Self: ref, Origin: ref, RequestID: int64(requestID)}, in)
+		}
 		data, err = proto.Marshal(out)
 		if err != nil {
+			log.Error("下行协议编码失败", "ack", out.Ack, "request_id", int64(requestID), "error", err)
 			return
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if conn.WriteMessage(websocket.BinaryMessage, data) != nil {
+		if err := conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
+			log.Warn("下行发送失败", "ack", out.Ack, "request_id", int64(requestID), "bytes", len(data), "error", err)
 			return
+		}
+		if failure := out.GetError(); failure != nil {
+			log.Warn("下行错误响应", "ack", out.Ack, "request_id", int64(requestID), "protocol", "ErrorResponse",
+				"bytes", len(data), "code", failure.Code, "elapsed", time.Since(start))
+		} else if log.Enabled(s.ctx, slog.LevelDebug) {
+			log.Debug("发送下行", "ack", out.Ack, "request_id", int64(requestID), "protocol", bodyName(out),
+				"bytes", len(data), "elapsed", time.Since(start))
 		}
 	}
 }
 
-func (s *Server) dispatch(ref actor.Ref, in *gamepb.ClientEnvelope) *gamepb.ServerEnvelope {
+// 从两个信封的 body 字段读取实际消息名，新协议无需再维护名称映射。
+func bodyName(envelope proto.Message) string {
+	m := envelope.ProtoReflect()
+	if field := m.WhichOneof(m.Descriptor().Oneofs().ByName("body")); field != nil {
+		return string(field.Message().Name())
+	}
+	return "unknown"
+}
+
+func (s *Server) dispatch(req actor.Request, in *gamepb.ClientEnvelope) *gamepb.ServerEnvelope {
 	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 	defer cancel()
 	var out *gamepb.ServerEnvelope
-	err := s.rt.Run(ctx, actor.Request{Self: ref, Origin: ref}, func(instance any, c actor.Context) error {
+	err := s.rt.Run(ctx, req, func(instance any, c actor.Context) error {
 		var err error
 		out, err = instance.(*Session).handle(c, in)
 		return err
@@ -179,6 +219,6 @@ func (s *Server) dispatch(ref actor.Ref, in *gamepb.ClientEnvelope) *gamepb.Serv
 	if errors.Is(err, actor.ErrInvalidRequest) {
 		return failure(in.Seq, "INVALID_ARGUMENT")
 	}
-	s.log.Warn("请求处理失败", "player_id", ref.ID, "seq", in.Seq, "error", err)
+	s.log.Warn("请求处理失败", "player_id", req.Self.ID, "seq", in.Seq, "request_id", req.RequestID, "error", err)
 	return failure(in.Seq, "UNAVAILABLE")
 }

@@ -1,5 +1,6 @@
 # 单点开发模式，目录和发号均在本进程内运行。
-logger: {}
+logger:
+  level: debug  # 本地联调输出协议和回合细节，改为 info 可关闭。
 registry: {}
 gateway:
   listen: "127.0.0.1:8080"

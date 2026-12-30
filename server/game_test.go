@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -145,6 +146,82 @@ func exchange(t *testing.T, conn *websocket.Conn, seq, stage uint32) *gamepb.Ser
 		t.Fatal(resp)
 	}
 	return resp
+}
+
+func TestBusinessLogs(t *testing.T) {
+	t.Setenv("MOTE_RPC_TLS_DIR", "")
+	t.Setenv("MOTE_SERVICES", "")
+	dir, ws := t.TempDir(), address(t)
+	path := filepath.Join(dir, "game.log")
+	cfg := filepath.Join(dir, "game.yaml")
+	data := fmt.Sprintf("logger: {level: debug, format: json, file: {path: %q}}\nregistry: {}\ngateway: {listen: %q}\n", filepath.ToSlash(path), ws)
+	must(t, os.WriteFile(cfg, []byte(data), 0600))
+	node, err := bootstrap.Build([]string{"--mode", "standalone", "--config", cfg})
+	must(t, err)
+	must(t, node.Start(context.Background()))
+	defer node.Stop(context.Background())
+	conn, _, err := websocket.DefaultDialer.Dial("ws://"+ws+"/ws/v1", nil)
+	must(t, err)
+	defer conn.Close()
+	login := exchange(t, conn, 1, 0)
+	loss := exchange(t, conn, 2, 3)
+	must(t, node.Stop(context.Background()))
+
+	// 使用完整信封长度验证网关统计，使用战斗编号核对三个服务的同一条调用链。
+	challengeSize := proto.Size(&gamepb.ClientEnvelope{Version: 1, Seq: 2,
+		Body: &gamepb.ClientEnvelope_Challenge{Challenge: &gamepb.Challenge{Stage: 3}}})
+	playerID, err := strconv.ParseInt(login.GetProfile().GetPlayerId(), 10, 64)
+	must(t, err)
+	requestID, err := strconv.ParseInt(loss.GetResult().GetBattleId(), 10, 64)
+	must(t, err)
+	file, err := os.Open(path)
+	must(t, err)
+	defer file.Close()
+	seen := map[string]bool{}
+	scan := bufio.NewScanner(file)
+	for scan.Scan() {
+		var line struct {
+			Service   string         `json:"service"`    // 日志所属服务。
+			PlayerID  int64          `json:"player_id"`  // 会话编号。
+			RequestID int64          `json:"request_id"` // 整条调用链的共同编号。
+			Protocol  string         `json:"protocol"`   // 实际请求或响应名。
+			Bytes     int            `json:"bytes"`      // 网关二进制消息长度。
+			Data      map[string]any `json:"data"`       // Player 输出的结构化协议正文。
+			Round     int            `json:"round"`      // Battle 结算的回合。
+		}
+		must(t, json.Unmarshal(scan.Bytes(), &line))
+		if line.RequestID != requestID || line.PlayerID != playerID {
+			continue
+		}
+		switch line.Service {
+		case "gateway":
+			if line.Protocol == "Challenge" {
+				seen["上行字节"] = line.Bytes == challengeSize
+			} else if line.Protocol == "BattleResult" {
+				seen["下行字节"] = line.Bytes == proto.Size(loss)
+			}
+		case "player":
+			if line.Protocol == "Challenge" {
+				seen["上行正文"] = line.Data["stage"] == float64(3)
+			} else if line.Protocol == "BattleResult" {
+				rounds, _ := line.Data["rounds"].([]any)
+				if len(rounds) == 4 {
+					last, _ := rounds[3].(map[string]any)
+					seen["下行正文"] = line.Data["won"] == false && last["player_hp"] == float64(0)
+				}
+			}
+		case "battle":
+			if line.Round == 4 {
+				seen["回合"] = true
+			}
+		}
+	}
+	must(t, scan.Err())
+	for _, key := range []string{"上行字节", "下行字节", "上行正文", "下行正文", "回合"} {
+		if !seen[key] {
+			t.Errorf("调用链日志缺失或不匹配: %s", key)
+		}
+	}
 }
 
 // 为三个测试进程分别签发短期身份，只在本次测试的临时目录使用。

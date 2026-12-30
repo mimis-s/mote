@@ -1,5 +1,6 @@
 # 同机三进程示例，三个进程使用同一注册域。
-logger: {}
+logger:
+  level: debug  # 本地联调输出协议和回合细节，改为 info 可关闭。
 registry:
   namespace: mote-dev
   endpoint: "127.0.0.1:9102"

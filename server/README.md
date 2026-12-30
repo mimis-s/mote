@@ -1,6 +1,6 @@
 # 游戏服务端
 
-首版提供游客登录和单人闯关。三个服务使用同一个入口，服务间的调用由 Protobuf 生成。项目代码集中在 `server/`，与[网页客户端](../client/README.md)分开，复用仓库根目录的 Go 模块和框架。
+首版提供游客登录和单人闯关。三个服务使用同一个入口，服务间的调用由 Protobuf 生成。项目代码集中在 `server/`，与[Godot 客户端](../client/README.md)分开，复用仓库根目录的 Go 模块和框架。
 
 ## 启动
 
@@ -42,6 +42,20 @@ sequenceDiagram
 | [Player](internal/player/player.go) | 按玩家 ID 激活，优先访问上次成功的节点。缓存可重建的角色属性，空闲 5 分钟后进入回收范围 |
 | [Battle](internal/battle/battle.go) | 8 个无状态实例分担请求。一次挑战对应一场战斗，用请求编号标识战斗。玩家先攻，敌方存活才反击 |
 
+### 调试业务日志
+
+VS Code 按 F5 后在「调试控制台」看服务端日志，命令行启动则看当前终端。Godot 在编辑器的「输出」面板显示客户端日志。服务端与客户端各自运行，改动代码后需分别重新启动。
+
+| 查看位置 | 如何跟踪一次挑战 |
+| --- | --- |
+| Godot · 网络 | 找到发送的 `seq` 和返回的 `ack`，查看消息字节数和往返耗时 `rtt_ms` |
+| Gateway | 按 `player_id` 和 `seq` 找到上行的 `request_id`，下行记录 `ack` 和从读取完成到写入完成的 `elapsed`。两端的 `bytes` 都包含 Protobuf 信封，不含 WebSocket 帧头、TLS 和 TCP 开销 |
+| Player | 按 `request_id` 查看 `Challenge`、调用 Battle 的 `FightRequest` 和返回的 `BattleResult`，`data` 保存对应协议正文。空的 `GuestLogin` 显示为 `{}` |
+| Battle | 同一请求记录战斗开始、逐回合血量和最终结果。本版本的 `battle_id` 等于该次挑战的 `request_id` |
+| Godot · 战斗播放 | 用 `battle_id` 核对每回合。点击回看只产生本地播放日志 |
+
+仓库的单点和同机集群开发示例均设置 `logger.level: debug`。改为 `info` 后约 5 秒生效，保留连接、登录、战斗结果与异常，停止输出逐包详情、协议正文和回合日志。调试级别会增加输出量，正式部署建议使用 `info`，涉及凭据的协议不要直接记录原文。
+
 ### 客户端协议
 
 每条二进制帧传一个 [ClientEnvelope](../proto/mote/public/v1/game.proto)，上限 4 KiB。服务端返回同一文件定义的 `ServerEnvelope`。版本固定为 1，序号从 1 递增，`ack` 对应本次请求序号。下面用 Protobuf 文本格式展示两次请求，实际传输用二进制。
@@ -55,7 +69,7 @@ version: 1 seq: 2 challenge { stage: 1 }
 ```
 
 - 玩家初始攻击力为 20，支持关卡 1、2、3。第 1 关胜利时共 3 回合，剩余 70 点生命。第 3 关会在第 4 回合落败。
-- 业务编号在服务端用 `int64`，对浏览器返回十进制字符串。客户端不能传入玩家编号、属性或内部 RPC 标头。
+- 业务编号在服务端用 `int64`，对客户端返回十进制字符串。客户端不能传入玩家编号、属性或内部 RPC 标头。
 - 版本或序号错误返回 `BAD_VERSION`、`BAD_SEQUENCE`，不推进序号。未登录、重复登录和无效关卡分别返回 `LOGIN_REQUIRED`、`ALREADY_LOGGED_IN`、`INVALID_ARGUMENT`。文本帧或损坏的 Protobuf 会关闭连接。
 - 当前只返回本局逐回合记录。正式账号、跨连接恢复、持久化存档和历史回放尚未接入。
 
