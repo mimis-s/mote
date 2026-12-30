@@ -42,7 +42,7 @@ type dependencies struct {
 	Log     *logger.Logger // 由服务作用域注入的节点日志。
 	Login   repo.Login     // 账号登录与首次创号。
 	Combat  repo.Combat    // 按角色归属读取战斗属性。
-	Inbox   repo.Inbox     // 仅允许按玩家和事件编号追加通知。
+	Inbox   repo.Inbox     // 按玩家编号存取通知与回执。
 	Runtime *actor.Runtime // 校验定向事件的目标并调用订阅方法。
 }
 

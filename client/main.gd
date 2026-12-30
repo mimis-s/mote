@@ -13,6 +13,7 @@ var stage := 1  # 当前选中的关卡。
 var last_battle := {}  # 仅保留本次会话中最近一次挑战的结果。
 var busy := false  # 等待响应或播放战斗时禁止重复提交。
 var playback := 0  # 切换会话时作废尚未结束的播放。
+var messages: Array[String] = []  # 本次登录最近收到的通知，最新的在前。
 
 
 func _ready() -> void:
@@ -23,6 +24,8 @@ func _ready() -> void:
 	$Login/Submit.pressed.connect(_login)
 	$Login/Name.text_submitted.connect(func(_value): _login())
 	$Logout.pressed.connect(_logout)
+	$Inbox.pressed.connect(_toggle_inbox)
+	_skin($Inbox, false)
 	_skin($Login/Submit, true)
 	_skin($Logout, false)
 	for state in ["normal", "focus", "read_only"]:
@@ -37,6 +40,7 @@ func _ready() -> void:
 	gateway.reconnecting.connect(_reconnecting)
 	gateway.logged_out.connect(_failed.bind("已登出"))
 	gateway.battle_received.connect(_battle_received)
+	gateway.notice_received.connect(_notice_received)
 	gateway.failed.connect(_failed)
 	_select(1)
 	$Login/Name.grab_focus()
@@ -162,6 +166,11 @@ func _reconnecting(attempt: int, total: int) -> void:
 
 
 func _failed(reason: String) -> void:
+	messages.clear()
+	$Messages.hide()
+	$Messages/History.clear()
+	$Inbox.hide()
+	$Inbox.text = ""
 	playback += 1
 	last_battle = {}
 	$Account.text = "尚未登录"
@@ -172,6 +181,28 @@ func _failed(reason: String) -> void:
 	$Login.show()
 	$Login/Hint.text = reason
 	$Login/Name.grab_focus()
+
+
+func _notice_received(_event_id: String, text: String) -> void:
+	messages.push_front(text)
+	if messages.size() > 100:
+		messages.pop_back()
+	$Inbox.show()
+	_refresh_inbox()
+
+
+func _toggle_inbox() -> void:
+	$Messages.visible = not $Messages.visible
+	_refresh_inbox()
+
+
+func _refresh_inbox() -> void:
+	if $Messages.visible:
+		$Inbox.text = "  收起通知"
+		$Messages/History.text = "\n\n".join(messages)
+		$Messages/History.scroll_to_line(0)
+	else:
+		$Inbox.text = "  通知  ·  " + messages[0].replace("\n", " ").replace("\r", " ")
 
 
 func _battle_received(battle: Dictionary) -> void:

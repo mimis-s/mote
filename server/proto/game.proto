@@ -9,6 +9,15 @@ service PlayerActor {
   rpc Login(mote.public.v1.AccountLogin) returns (mote.public.v1.PlayerProfile);
   rpc Challenge(PlayRequest) returns (mote.public.v1.BattleResult);
   rpc Deliver(PlayerEvent) returns (DeliveryResult);
+  rpc NextNotice(NoticeRequest) returns (NoticeResult);
+}
+
+message NoticeRequest {
+  int64 confirmed_id = 1; // 为零时只读取，非零时先确认上一条。
+}
+
+message NoticeResult {
+  mote.public.v1.Notice notice = 1; // 未设置表示收件箱已清空。
 }
 
 // 仅传输原始事件。事件类型与载荷仍在 Go 业务层定义。

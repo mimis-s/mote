@@ -2,7 +2,7 @@ syntax = "proto3";
 package mote.public.v1;
 option go_package = "github.com/mimis-s/mote/server/internal/gen/gamepb";
 
-// 每条 WebSocket 二进制消息对应一个信封。连接内序号从 1 开始。
+// 每条 WebSocket 二进制消息对应一个信封。业务序号从 1 开始，推送与回执使用 0。
 message ClientEnvelope {
   uint32 version = 1;
   uint32 seq = 2;
@@ -11,6 +11,7 @@ message ClientEnvelope {
     Challenge challenge = 21;
     AccountLogin login = 22;
     Logout logout = 23;
+    NoticeAck notice_ack = 24;
   }
 }
 
@@ -22,6 +23,7 @@ message ServerEnvelope {
     PlayerProfile profile = 20;
     BattleResult result = 21;
     LoggedOut logged_out = 23;
+    Notice notice = 24;
     ErrorResponse error = 30;
   }
 }
@@ -35,6 +37,15 @@ message AccountLogin {
 
 message Logout {}
 message LoggedOut {}
+
+message Notice {
+  string event_id = 1; // 十进制事件编号，重投保持不变。
+  string text = 2;
+}
+
+message NoticeAck {
+  string event_id = 1; // 仅确认当前连接收到的通知。
+}
 
 message PlayerProfile {
   string player_id = 1; // 十进制字符串，保持跨端编号精度。

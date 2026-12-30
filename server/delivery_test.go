@@ -15,9 +15,11 @@ import (
 	"github.com/mimis-s/mote/framework/event"
 	"github.com/mimis-s/mote/internal/testkit"
 	"github.com/mimis-s/mote/server/internal/bootstrap"
+	"github.com/mimis-s/mote/server/internal/gen/gamepb"
 	"github.com/mimis-s/mote/server/internal/player"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"google.golang.org/protobuf/proto"
 )
 
 // 仅第一台网关消费 JetStream，确保登录第二台时一定经过跨网关转交。
@@ -117,20 +119,52 @@ func TestPlayerDelivery(t *testing.T) {
 					t.Fatal(saved)
 				}
 			}
+			expect := func(c *websocket.Conn, eventID int64) {
+				t.Helper()
+				out := receive(t, c, 0)
+				n := out.GetNotice()
+				if n.GetEventId() != fmt.Sprint(eventID) || n.GetText() != fmt.Sprint("消息", eventID) || out.SessionEpoch != "" {
+					t.Fatalf("期望通知 %d，收到 %v", eventID, out)
+				}
+			}
+			ack := func(c *websocket.Conn, eventID int64) {
+				t.Helper()
+				raw, err := proto.Marshal(&gamepb.ClientEnvelope{Version: 1, Body: &gamepb.ClientEnvelope_NoticeAck{
+					NoticeAck: &gamepb.NoticeAck{EventId: fmt.Sprint(eventID)},
+				}})
+				must(t, err)
+				must(t, c.WriteMessage(websocket.BinaryMessage, raw))
+			}
 			a := login(first)
 			publish(81)
 			wait(81)
+			expect(a, 81)
+			// 未确认时被顶号，旧连接的在途通知必须交给新连接。
 			b := login(second)
 			must(t, a.SetReadDeadline(time.Now().Add(2*time.Second)))
 			if _, _, err = a.ReadMessage(); !websocket.IsCloseError(err, 4001) {
 				t.Fatal(err)
 			}
+			expect(b, 81)
+			ack(b, 81)
 			publish(82)
 			wait(82)
+			expect(b, 82)
+			ack(b, 83) // 不允许提前确认其他编号。
+			if got := challenge(t, b, 2, 4); got.GetError().GetCode() != "INVALID_ARGUMENT" {
+				t.Fatal("等待回执时应继续处理业务请求", got)
+			}
 			must(t, b.UnderlyingConn().Close())
 			c := login(first)
+			expect(c, 82)
 			publish(83)
 			wait(83)
+			ack(c, 83)
+			ack(c, 82)
+			expect(c, 83)
+			ack(c, 82)
+			ack(c, 83)
+			ack(c, 83)
 			publish(83)
 			wait(83)
 			if out := signOut(t, c, 2); out.GetLoggedOut() == nil {
@@ -156,19 +190,40 @@ func TestPlayerDelivery(t *testing.T) {
 			}
 			wait(84)
 			publish(85)
+			wait(85)
 			d := login(second)
+			expect(d, 84)
 			publish(86)
+			wait(86)
+			ack(d, 84)
+			expect(d, 85)
+			ack(d, 85)
+			expect(d, 86)
+			ack(d, 86)
 			if out := signOut(t, d, 2); out.GetLoggedOut() == nil {
 				t.Fatal(out)
 			}
+			e := login(first)
+			// 重投已确认的通知，下一条新通知必须直接到达。
+			publish(85)
 			wait(85)
-			wait(86)
+			publish(87)
+			wait(87)
+			expect(e, 87)
+			ack(e, 87)
+			if out := signOut(t, e, 2); out.GetLoggedOut() == nil {
+				t.Fatal(out)
+			}
 			files, err := filepath.Glob(filepath.Join(dir, "players", "notice_*.json"))
 			must(t, err)
-			if len(files) != 6 {
+			if len(files) != 7 {
 				t.Fatal(files)
 			}
-			t.Log("在线、顶号、重连、重复、离线、登录和登出交接共 7 次投递，6 条唯一通知，失败流为空")
+			for _, file := range files {
+				_, err := os.Stat(file + ".ack")
+				must(t, err)
+			}
+			t.Log("在线推送、顶号交接、断线补发、无效回执、离线积压与重复投递通过")
 		})
 	}
 }

@@ -78,6 +78,7 @@ func deliver(ctx context.Context, rt *actor.Runtime, msg *actorpb.PlayerEvent, e
 				dest.moved = true
 				return nil
 			}
+			var recipient *binding
 			if token == "" {
 				if !reliable {
 					return nil
@@ -92,10 +93,13 @@ func deliver(ctx context.Context, rt *actor.Runtime, msg *actorpb.PlayerEvent, e
 					dest.target, err = owners.resolve(token)
 					return err
 				}
-				b := v.(*binding)
-				if b.id != ref.ID || b.replaced.Load() {
+				recipient = v.(*binding)
+				if recipient.id != ref.ID || recipient.replaced.Load() {
 					return actor.ErrBusy
 				}
+			} else {
+				value, _ := owners.local.Load(ref.ID)
+				recipient, _ = value.(*binding)
 			}
 			out, err := actorpb.NewPlayerRef(ref.ID).Deliver(c, msg)
 			if err != nil {
@@ -103,6 +107,9 @@ func deliver(ctx context.Context, rt *actor.Runtime, msg *actorpb.PlayerEvent, e
 			}
 			if !out.GetCompleted() {
 				return actor.ErrBusy
+			}
+			if recipient != nil {
+				recipient.notify()
 			}
 			return nil
 		})

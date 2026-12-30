@@ -4,6 +4,7 @@ signal logged_in(profile: Dictionary)
 signal logged_out
 signal reconnecting(attempt: int, total: int)
 signal battle_received(battle: Dictionary)
+signal notice_received(event_id: String, text: String)
 signal failed(reason: String)
 
 const Codec := preload("res://net/game_codec.gd")
@@ -25,6 +26,7 @@ var _retry_at := 0  # 下次连接的单调时钟时间，零表示没有等待�
 var _protocol := ""  # 当前等待响应的协议名。
 var _sent_at := 0  # 最近一次请求发送的毫秒时刻，用于统计往返耗时。
 var _player_id := ""  # 登录成功后用于关联当前连接的服务端日志。
+var _seen_notices: Array[String] = []  # 自动重连保留近期编号，回执丢失时只补回执。
 
 
 func _log(message: String) -> void:
@@ -107,6 +109,23 @@ func _process(_delta: float) -> void:
 
 
 func _receive(msg: Dictionary, size_bytes: int) -> void:
+	if msg.has("event_id") and online:
+		if _protocol == "Logout":
+			return  # 登出已在途，留到下次登录补发。
+		var event_id: String = msg.event_id
+		_log("收到下行 protocol=Notice event_id=%s bytes=%d" % [event_id, size_bytes])
+		if not _seen_notices.has(event_id):
+			_seen_notices.append(event_id)
+			if _seen_notices.size() > 100:
+				_seen_notices.pop_front()
+			notice_received.emit(event_id, msg.text)
+		# 回执独立于正在等待的挑战，不能更新序号、请求名或超时。
+		var ack := Codec.notice_ack(event_id)
+		if _socket.put_packet(ack) != OK:
+			_network_failure("通知回执发送失败")
+			return
+		_log("发送上行 protocol=NoticeAck event_id=%s bytes=%d" % [event_id, ack.size()])
+		return
 	var stats := "ack=%s bytes=%d rtt_ms=%d" % [msg.get("ack", "?"), size_bytes, Time.get_ticks_msec() - _sent_at]
 	if _deadline == 0 or msg.get("ack") != _seq:
 		_log("拒绝下行 " + stats)
@@ -188,6 +207,7 @@ func _disconnect(reason: String) -> void:
 	_account = ""
 	_epoch = ""
 	_player_id = ""
+	_seen_notices.clear()
 	if reason.is_empty():
 		logged_out.emit()
 	else:

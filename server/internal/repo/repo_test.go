@@ -111,6 +111,31 @@ func TestRepoAccess(t *testing.T) {
 	if err := inbox.Append(ctx, "hero", 71, 1, "冲突"); err == nil {
 		t.Fatal("同一编号不能确认不同内容")
 	}
+	if err := inbox.Confirm(ctx, 72, 1); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatal("不能确认其他玩家的通知", err)
+	}
+	for _, id := range []int64{10, 2} {
+		if err := inbox.Append(ctx, "hero", 71, id, "通知"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []int64{1, 2, 10} {
+		n, err := inbox.Next(ctx, 71)
+		if err != nil || n == nil || n.EventID != id {
+			t.Fatal("未按事件编号读取", n, err)
+		}
+		for range 2 {
+			if err := inbox.Confirm(ctx, 71, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := inbox.Append(ctx, "hero", 71, id, "通知"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := inbox.Next(ctx, 71); err != nil || n != nil {
+		t.Fatal("已确认的重复通知重新进入收件箱", n, err)
+	}
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != data {
 		t.Fatal("已有存档被改写")
 	}

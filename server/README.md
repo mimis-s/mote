@@ -41,7 +41,7 @@ player:
 | `repo.Login.LoadOrCreate` | 按账号返回规范化账号、玩家编号、攻击力 | 仅当账号不存在时插入新角色。编号、初始攻击力、创建时间由服务端提供。已有存档不会被覆盖 |
 | `repo.Login.Load` | 自动重连时读取原角色资料 | 仅读取，角色不存在时拒绝恢复 |
 | `repo.Combat.Attack` | 账号和玩家编号同时匹配时，仅返回攻击力 | 只读。找不到匹配的角色时返回 `repo.ErrNotFound`，不会创号 |
-| `repo.Inbox.Append` | 校验账号与玩家编号，重复时核对通知内容 | 只追加玩家通知，相同玩家和事件编号不能覆盖已有内容 |
+| `repo.Inbox` | 写入时校验账号与玩家编号，按玩家读取待发通知、记录回执 | `Append`、`Next`、`Confirm` 仅供 Player 使用，原文不可覆盖 |
 
 [存储实现](internal/repo/storage.go)统一管理 MongoDB 连接、索引和关闭流程。MongoDB 查询通过字段投影限制返回内容，本地文件模式遵循相同的接口约束。三个 Repo 使用独立实现，Actor 拿不到 MongoDB 客户端、集合或通用更新方法。
 
@@ -107,9 +107,16 @@ mq:
 - 通过 `mq.PublishTargeted(ctx, playerID, player.PlayerNotice{Account: account, Text: text}, eventID)` 发布可靠通知。使用规范化账号，重试复用原始事件编号。
 - [消费网关](internal/gateway/delivery.go)在玩家锁内查询 Redis。在线记录包括网关进程、租约代次、连接和登录代次。跨网关投递先释放锁，通过注册中心校验目标，再用 gRPC 转交。接收方在自己的玩家邮箱里复查完整归属。只有明确换代才立即重查一次。
 - 确认离线时，消费网关在临时玩家邮箱内持锁调用 Player。空闲邮箱由运行时回收。归属不明或 RPC 结果未知时交由 JetStream 重投，默认 1 秒间隔、最多 210 次，耗尽后进入失败流。
-- [PlayerNotice](internal/player/event.go) 按 `(PlayerID, EventID)` 幂等写入 MongoDB 的 `player_inbox` 或本地 `notice_*.json`。原消费者在写入成功或确认内容相同后 ACK。通知持久化与客户端展示独立，本次未新增 Godot 通知协议。
+- [PlayerNotice](internal/player/event.go) 按 `(PlayerID, EventID)` 幂等写入 MongoDB 的 `player_inbox` 或本地 `notice_*.json`。正文为 1–4096 字节的 UTF-8 文本。写入成功或确认内容相同后，原消费者即可确认 JetStream 消息。
 
-安装 `nats-server` 后运行 `go test -v ./server -run '^TestPlayerDelivery$'`，验证在线、跨网关、重连、重复和离线投递。
+### 在线推送与离线补发
+
+1. 在线时，归属 Gateway 在通知入库后立即唤醒连接。离线时保留待发记录。登录和自动重连都先返回 `PlayerProfile`，再读取收件箱。已有的无回执通知也会补发。
+2. [Gateway](internal/gateway/push.go) 通过 `Player.NextNotice` 读取当前待发记录中事件编号最小的一条。连接只保留一条在途通知，后续唤醒合并。等待回执期间照常处理挑战和心跳。
+3. Godot 接收通知后发出 `NoticeAck`。Gateway 只接受当前连接在途的编号，在玩家邮箱内复查归属。Player 保存确认标记并读取下一条。MongoDB 写入 `confirmed: true`，本地创建同名 `.json.ack` 文件。已确认记录保留用于去重。
+4. 写失败或 30 秒没有回执时关闭连接。断线、顶号或登出时未确认的通知留给下一次登录。采用至少一次投递，回执丢失可能导致重发。回执表示客户端已接收，不代表玩家已阅读。
+
+安装 `nats-server` 后运行 `go test -v ./server -run '^TestPlayerDelivery$'`，验证单点和双网关下的在线推送、顶号、断线补发、错误回执、离线积压和重复投递。
 
 ### 调试业务日志
 
@@ -135,6 +142,13 @@ version: 1 seq: 1 login { account: "hero_1" }
 
 ```protobuf
 version: 1 seq: 2 challenge { stage: 1 }
+```
+
+通知和回执独立于请求序号，分别使用 `ack = 0`、`seq = 0`，零值可以省略。回执没有独立响应。服务端推送与客户端回执示例如下。
+
+```protobuf
+version: 1 notice { event_id: "81" text: "活动已开启" }
+version: 1 notice_ack { event_id: "81" }
 ```
 
 - 玩家初始攻击力为 20，支持关卡 1、2、3。第 1 关胜利时共 3 回合，剩余 70 点生命。第 3 关会在第 4 回合落败。

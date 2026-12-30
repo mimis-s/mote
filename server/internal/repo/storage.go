@@ -70,6 +70,12 @@ func (s *store) Start(ctx context.Context) error {
 		return os.MkdirAll(s.dir, 0700)
 	}
 	_, err := s.users.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "player_id", Value: 1}}, Options: options.Index().SetUnique(true)})
+	if err != nil {
+		return err
+	}
+	_, err = s.users.Database().Collection("player_inbox").Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "player_id", Value: 1}, {Key: "confirmed", Value: 1}, {Key: "event_id", Value: 1}},
+	})
 	return err
 }
 

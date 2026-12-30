@@ -30,7 +30,15 @@ type binding struct {
 	epoch    string          // 仅用于验证同一登录会话的自动重连。
 	replaced atomic.Bool     // 标记顶号，后续帧只参与关闭握手。
 	once     sync.Once       // 只发一次关闭帧。
-	conn     *websocket.Conn // 只用于向被替换的连接发送关闭帧。
+	conn     *websocket.Conn // 用于顶号时发送关闭帧。
+	wake     chan struct{}   // 容量为一，只提示收件箱有变化，不在内存堆积消息。
+}
+
+func (b *binding) notify() {
+	select {
+	case b.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (b *binding) kick() {

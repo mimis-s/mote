@@ -32,6 +32,7 @@ type PlayerHandler interface {
 	Login(actor.Context, *gamepb.AccountLogin) (*gamepb.PlayerProfile, error)
 	Challenge(actor.Context, *PlayRequest) (*gamepb.BattleResult, error)
 	Deliver(actor.Context, *PlayerEvent) (*DeliveryResult, error)
+	NextNotice(actor.Context, *NoticeRequest) (*NoticeResult, error)
 }
 
 type motePlayerServer struct {
@@ -108,6 +109,25 @@ func (s *motePlayerServer) Deliver(ctx context.Context, in *PlayerEvent) (*Deliv
 		return nil, rpc.Reject(codes.PermissionDenied, "未取得可信调用角色")
 	}
 	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.Deliver)
+}
+
+func (r PlayerRef) NextNotice(c actor.Context, in *NoticeRequest) (*NoticeResult, error) {
+	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: PlayerActor_NextNotice_FullMethodName}, in, PlayerHandler.NextNotice,
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *NoticeRequest) (*NoticeResult, error) {
+			return NewPlayerActorClient(conn).NextNotice(ctx, input)
+		})
+	return out, err
+}
+
+func (s *motePlayerServer) NextNotice(ctx context.Context, in *NoticeRequest) (*NoticeResult, error) {
+	var from actor.Role
+	if s.role != nil {
+		from = s.role(ctx)
+	}
+	if from < actor.Gateway || from > actor.Public {
+		return nil, rpc.Reject(codes.PermissionDenied, "未取得可信调用角色")
+	}
+	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.NextNotice)
 }
 
 // BattleKind 是 Protobuf 服务全名，部署服务和路由策略由 Go 声明。

@@ -151,43 +151,25 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Info("客户端已断开")
 	}()
-	conn.SetReadLimit(4096)
-	// Ping 在 ReadMessage 内同步处理，不占业务序号，也不进入玩家邮箱。
-	// 未登录时只回复 Pong，不能靠心跳无限延长登录窗口。
-	pong := conn.PingHandler()
-	conn.SetPingHandler(func(data string) error {
-		if user == nil {
-			return pong(data)
+	packets := make(chan packet)
+	stopReader := make(chan struct{})
+	go readPackets(conn, packets, stopReader, base)
+	defer func() {
+		close(stopReader)
+		_ = conn.Close()
+		for range packets {
 		}
-		if user.replaced.Load() {
-			return nil
-		}
-		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
-		defer cancel()
-		ok, err := s.owners.current(ctx, user)
-		if err != nil {
-			log.Warn("心跳校验失败", "error", err)
-			return err
-		}
-		if !ok {
-			user.kick()
-			return nil
-		}
-		if err := conn.SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
-			return err
-		}
-		return pong(data)
-	})
+	}()
+	idle := time.NewTimer(readTimeout)
+	defer idle.Stop()
+	var notices noticeStream
+	defer notices.clear()
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
-		kind, data, err := conn.ReadMessage()
-		if err == nil && user != nil && user.replaced.Load() {
-			continue
-		}
-		if err != nil {
-			log.Debug("WebSocket 读取结束", "error", err)
+		frame, ok := s.nextPacket(conn, packets, idle, user, &notices, log)
+		if !ok {
 			return
 		}
+		kind, data := frame.kind, frame.data
 		// 统计 WebSocket 消息体的实际长度，包含信封，排除帧头和传输层开销。
 		start := time.Now()
 		if kind != websocket.BinaryMessage {
@@ -200,6 +182,18 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 			log.Warn("上行协议解码失败", "bytes", len(data), "error", err)
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInvalidFramePayloadData, "invalid protobuf"), time.Now().Add(time.Second))
 			return
+		}
+		if ack := in.GetNoticeAck(); ack != nil {
+			// 回执不参与业务序号，也不能确认其他连接或尚未下发的通知。
+			if in.Version != version || in.Seq != 0 || user == nil || notices.pending == 0 || ack.EventId != strconv.FormatInt(notices.pending, 10) {
+				log.Debug("忽略无效通知回执", "bytes", len(data))
+				continue
+			}
+			log.Debug("收到上行", "protocol", "NoticeAck", "event_id", notices.pending, "bytes", len(data))
+			if !notices.advance(s, user, log) {
+				return
+			}
+			continue
 		}
 		// 在入口分配整条调用链的编号，让进入邮箱之前的日志也能关联到 Player 和 Battle。
 		requestID, err := uid.New()
@@ -230,7 +224,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 				if err != nil || playerID <= 0 {
 					return
 				}
-				next := &binding{id: playerID, account: profile.Account, conn: conn}
+				next := &binding{id: playerID, account: profile.Account, conn: conn, wake: make(chan struct{}, 1)}
 				ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 				err = s.bind(ctx, next, ref.ID, req.RequestID, in.GetLogin().SessionEpoch)
 				cancel()
@@ -245,12 +239,14 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 					out = failure(in.Seq, "UNAVAILABLE")
 				default:
 					user = next
+					user.notify() // 主循环先写完登录响应，再处理补发。
 					out.SessionEpoch = user.epoch
 					log = base.With("player_id", user.id)
 					log.Info("玩家登录", "request_id", req.RequestID)
 				}
 			} else if out.GetLoggedOut() != nil {
 				log.Info("玩家登出")
+				notices.clear()
 				user = nil
 			}
 		}
@@ -289,18 +285,14 @@ func bodyName(envelope proto.Message) string {
 	return "unknown"
 }
 
-func (s *Server) dispatch(req actor.Request, in *gamepb.ClientEnvelope, b *binding) *gamepb.ServerEnvelope {
+// 请求、通知读取和回执都必须通过同一玩家邮箱与当前归属校验。
+func (s *Server) runSession(req actor.Request, b *binding, handle func(*Session, actor.Context) error) error {
 	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 	defer cancel()
-	var out *gamepb.ServerEnvelope
-	err := s.rt.Run(ctx, req, func(instance any, c actor.Context) error {
-		handle := func() error {
-			var err error
-			out, err = instance.(*Session).handle(c, in, b)
-			return err
-		}
+	return s.rt.Run(ctx, req, func(instance any, c actor.Context) error {
+		session := instance.(*Session)
 		if b == nil {
-			return handle()
+			return handle(session, c)
 		}
 		return s.owners.exclusive(c, b.id, func() error {
 			ok, err := s.owners.current(c, b)
@@ -311,14 +303,20 @@ func (s *Server) dispatch(req actor.Request, in *gamepb.ClientEnvelope, b *bindi
 				b.kick()
 				return actor.ErrForbidden
 			}
-			if err := handle(); err != nil {
-				return err
-			}
-			if out.GetLoggedOut() != nil {
-				return s.owners.logout(c, b)
-			}
-			return nil
+			return handle(session, c)
 		})
+	})
+}
+
+func (s *Server) dispatch(req actor.Request, in *gamepb.ClientEnvelope, b *binding) *gamepb.ServerEnvelope {
+	var out *gamepb.ServerEnvelope
+	err := s.runSession(req, b, func(session *Session, c actor.Context) error {
+		var err error
+		out, err = session.handle(c, in, b)
+		if err == nil && out.GetLoggedOut() != nil {
+			return s.owners.logout(c, b)
+		}
+		return err
 	})
 	if err == nil {
 		return out

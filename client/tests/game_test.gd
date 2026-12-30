@@ -62,6 +62,12 @@ func _run() -> void:
 			return _fail("错误信封未被拒绝")
 	if Codec.response("08011001f201050a03424144".hex_decode()).get("error") != "BAD":
 		return _fail("错误响应无法解析")
+	var notice := Codec.response("0801c201080a02383112026869".hex_decode())
+	if notice.get("event_id") != "81" or notice.get("text") != "hi" or Codec.notice_ack("81").hex_encode() != "08011000c201040a023831":
+		return _fail("通知或回执协议错误")
+	for invalid in ["08011001c201080a02383112026869", "0801c201070a013012026869", "0801c201040a023831"]:
+		if not Codec.response(invalid.hex_decode()).is_empty():
+			return _fail("未拒绝错误通知")
 	scene = Main.instantiate()
 	root.add_child(scene)
 	var args := OS.get_cmdline_user_args()

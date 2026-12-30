@@ -107,7 +107,8 @@ func authorize(method string, call *wire.Call) error {
 		return actor.ErrForbidden
 	}
 	switch method {
-	case actorpb.Session_Forward_FullMethodName, actorpb.PlayerActor_Deliver_FullMethodName, actorpb.PlayerActor_Login_FullMethodName, actorpb.PlayerActor_Challenge_FullMethodName:
+	case actorpb.Session_Forward_FullMethodName, actorpb.PlayerActor_Deliver_FullMethodName, actorpb.PlayerActor_NextNotice_FullMethodName,
+		actorpb.PlayerActor_Login_FullMethodName, actorpb.PlayerActor_Challenge_FullMethodName:
 		if len(call.Stack) == 1 && call.Caller.Kind == gateway.SessionKind && call.Caller.Id == id && call.Stack[0].Id == id && call.TargetId == id {
 			return nil
 		}

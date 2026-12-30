@@ -330,5 +330,50 @@ theme_override_fonts/font = SubResource("Font")
 theme_override_font_sizes/font_size = 16
 text = "登出"
 
+[node name="Inbox" type="Button" parent="."]
+visible = false
+layout_mode = 0
+offset_left = 44.0
+offset_top = 466.0
+offset_right = 366.0
+offset_bottom = 508.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 16
+alignment = 0
+text_overrun_behavior = 3
+clip_text = true
+tooltip_text = "查看本次登录收到的通知"
+
+[node name="Messages" type="ColorRect" parent="."]
+visible = false
+layout_mode = 0
+offset_left = 44.0
+offset_top = 162.0
+offset_right = 570.0
+offset_bottom = 459.0
+color = Color(0.05, 0.11, 0.16, 0.98)
+
+[node name="Title" type="Label" parent="Messages"]
+layout_mode = 0
+offset_left = 20.0
+offset_top = 14.0
+offset_right = 505.0
+offset_bottom = 44.0
+theme_override_fonts/font = SubResource("Font")
+theme_override_font_sizes/font_size = 18
+theme_override_colors/font_color = Color(1, 0.796, 0.467, 1)
+text = "系统通知"
+
+[node name="History" type="RichTextLabel" parent="Messages"]
+layout_mode = 0
+offset_left = 20.0
+offset_top = 58.0
+offset_right = 505.0
+offset_bottom = 281.0
+theme_override_fonts/normal_font = SubResource("Font")
+theme_override_font_sizes/normal_font_size = 16
+theme_override_colors/default_color = Color(0.92, 0.95, 0.95, 1)
+selection_enabled = true
+
 [node name="Login" parent="." instance=ExtResource("5")]
 layout_mode = 1

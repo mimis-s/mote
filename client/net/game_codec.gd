@@ -6,6 +6,7 @@ const PROFILE := 20
 const CHALLENGE := 21
 const LOGIN := 22
 const LOGOUT := 23
+const NOTICE := 24
 const ERROR := 30
 
 
@@ -48,6 +49,13 @@ static func login(seq: int, account: String, epoch := "") -> PackedByteArray:
 
 static func logout(seq: int) -> PackedByteArray:
 	return _envelope(seq, LOGOUT, PackedByteArray())
+
+
+static func notice_ack(event_id: String) -> PackedByteArray:
+	var value := event_id.to_utf8_buffer()
+	var body := PackedByteArray([10, value.size()])
+	body.append_array(value)
+	return _envelope(0, NOTICE, body)
 
 
 class Reader:
@@ -116,11 +124,25 @@ static func _text(fields: Dictionary, key: int) -> String:
 
 
 static func response(data: PackedByteArray) -> Dictionary:
-	var msg := _fields(data, {1: 0, 2: 0, 3: 2, PROFILE: 2, CHALLENGE: 2, LOGOUT: 2, ERROR: 2})
+	var msg := _fields(data, {1: 0, 2: 0, 3: 2, PROFILE: 2, CHALLENGE: 2, LOGOUT: 2, NOTICE: 2, ERROR: 2})
+	if not msg.has(1) or msg[1][0] != VERSION:
+		return {}
+	if msg.has(NOTICE):
+		# proto3 默认省略为零的 ack。推送不能与其他响应或登录代次混用。
+		if msg.get(2, [0])[0] != 0 or msg.size() != (3 if msg.has(2) else 2):
+			return {}
+		var notice := _fields(msg[NOTICE][0], {1: 2, 2: 2})
+		var event_id := _text(notice, 1)
+		var text := _text(notice, 2)
+		if event_id.length() > 19 or event_id.to_int() <= 0 or str(event_id.to_int()) != event_id:
+			return {}
+		if text.is_empty() or notice[2][0].size() > 4096:
+			return {}
+		return {"event_id": event_id, "text": text}
 	if msg.has(PROFILE) != msg.has(3):
 		return {}
 	var expected := 4 if msg.has(PROFILE) else 3
-	if msg.size() != expected or not msg.has(1) or not msg.has(2) or msg[1][0] != VERSION:
+	if msg.size() != expected or not msg.has(2):
 		return {}
 	var ack: int = msg[2][0]
 	if msg.has(ERROR):

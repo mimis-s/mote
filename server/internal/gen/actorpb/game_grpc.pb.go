@@ -20,9 +20,10 @@ import (
 const _ = grpc.SupportPackageIsVersion7
 
 const (
-	PlayerActor_Login_FullMethodName     = "/mote.game.v1.PlayerActor/Login"
-	PlayerActor_Challenge_FullMethodName = "/mote.game.v1.PlayerActor/Challenge"
-	PlayerActor_Deliver_FullMethodName   = "/mote.game.v1.PlayerActor/Deliver"
+	PlayerActor_Login_FullMethodName      = "/mote.game.v1.PlayerActor/Login"
+	PlayerActor_Challenge_FullMethodName  = "/mote.game.v1.PlayerActor/Challenge"
+	PlayerActor_Deliver_FullMethodName    = "/mote.game.v1.PlayerActor/Deliver"
+	PlayerActor_NextNotice_FullMethodName = "/mote.game.v1.PlayerActor/NextNotice"
 )
 
 // PlayerActorClient is the client API for PlayerActor service.
@@ -32,6 +33,7 @@ type PlayerActorClient interface {
 	Login(ctx context.Context, in *gamepb.AccountLogin, opts ...grpc.CallOption) (*gamepb.PlayerProfile, error)
 	Challenge(ctx context.Context, in *PlayRequest, opts ...grpc.CallOption) (*gamepb.BattleResult, error)
 	Deliver(ctx context.Context, in *PlayerEvent, opts ...grpc.CallOption) (*DeliveryResult, error)
+	NextNotice(ctx context.Context, in *NoticeRequest, opts ...grpc.CallOption) (*NoticeResult, error)
 }
 
 type playerActorClient struct {
@@ -69,6 +71,15 @@ func (c *playerActorClient) Deliver(ctx context.Context, in *PlayerEvent, opts .
 	return out, nil
 }
 
+func (c *playerActorClient) NextNotice(ctx context.Context, in *NoticeRequest, opts ...grpc.CallOption) (*NoticeResult, error) {
+	out := new(NoticeResult)
+	err := c.cc.Invoke(ctx, PlayerActor_NextNotice_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PlayerActorServer is the server API for PlayerActor service.
 // All implementations must embed UnimplementedPlayerActorServer
 // for forward compatibility
@@ -76,6 +87,7 @@ type PlayerActorServer interface {
 	Login(context.Context, *gamepb.AccountLogin) (*gamepb.PlayerProfile, error)
 	Challenge(context.Context, *PlayRequest) (*gamepb.BattleResult, error)
 	Deliver(context.Context, *PlayerEvent) (*DeliveryResult, error)
+	NextNotice(context.Context, *NoticeRequest) (*NoticeResult, error)
 	mustEmbedUnimplementedPlayerActorServer()
 }
 
@@ -91,6 +103,9 @@ func (UnimplementedPlayerActorServer) Challenge(context.Context, *PlayRequest) (
 }
 func (UnimplementedPlayerActorServer) Deliver(context.Context, *PlayerEvent) (*DeliveryResult, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Deliver not implemented")
+}
+func (UnimplementedPlayerActorServer) NextNotice(context.Context, *NoticeRequest) (*NoticeResult, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method NextNotice not implemented")
 }
 func (UnimplementedPlayerActorServer) mustEmbedUnimplementedPlayerActorServer() {}
 
@@ -159,6 +174,24 @@ func _PlayerActor_Deliver_Handler(srv interface{}, ctx context.Context, dec func
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PlayerActor_NextNotice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(NoticeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PlayerActorServer).NextNotice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PlayerActor_NextNotice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PlayerActorServer).NextNotice(ctx, req.(*NoticeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PlayerActor_ServiceDesc is the grpc.ServiceDesc for PlayerActor service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -177,6 +210,10 @@ var PlayerActor_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Deliver",
 			Handler:    _PlayerActor_Deliver_Handler,
+		},
+		{
+			MethodName: "NextNotice",
+			Handler:    _PlayerActor_NextNotice_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
