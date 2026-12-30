@@ -1,0 +1,18 @@
+syntax = "proto3";
+package mote.public.v1;
+option go_package = "github.com/mimis-s/mote/server/internal/gen/gamepb";
+
+// 单人挑战的回合结算。
+message Round {
+  int32 player_hp = 1;
+  int32 enemy_hp = 2;
+}
+
+// 实时对局的参战者快照。
+message Fighter {
+  string player_id = 1; // 真人为正数，机器人使用局内负数。
+  bool bot = 2;
+  uint32 x = 3; // 地图坐标，单位为厘米。
+  uint32 y = 4;
+  uint32 hp = 5; // 零表示淘汰。
+}

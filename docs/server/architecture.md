@@ -82,7 +82,7 @@ Gateway 经玩家邮箱调用 HeroActor，HeroActor 再调用 BagActor 时，背
 
 后续规划包括按来源和账号限速、选区和多角色。收到 `EnterWorld` 后重新核对角色归属与区服，再由 PlayerActor 请求 RealmActor 分配地图。客户端不能指定出生点或目标 Actor。
 
-[当前 Godot 登录流程](../client/architecture.md) · [已实现的登录协议](../../proto/mote/public/v1/game.proto)
+[当前 Godot 登录流程](../client/architecture.md) · [已实现的登录协议](../../proto/mote/public/v1/req.proto)
 
 **重复登录与重连。** 暂定一个账号全服同时控制一个角色。客户端可连接任意 Gateway。新连接通过角色校验后按[会话交接规则](deployment.md#登录与离线处理)接管，更新连接代次并关闭旧连接。旧连接迟到的输入和断开事件按代次丢弃。改选其他角色时，先让原角色离图并完成存档，再放行新角色。
 

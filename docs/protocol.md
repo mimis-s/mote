@@ -7,24 +7,23 @@
 ## 1. 文件与生成
 
 ```text
-proto/
-├── mote/public/v1/
-│   ├── auth.proto       # 登录、当前账号、退出
-│   ├── lobby.proto      # 选区、建角
-│   ├── envelope.proto   # 客户端与服务端信封、错误码
-│   ├── world.proto      # 进图、移动、实体快照与增量
-│   ├── match.proto      # 参赛、阶段切换、终局、历史列表
-│   └── replay.proto     # 清单、关键帧、逐步增量、分块
-└── mote/cluster/v1/
-    ├── actor.proto      # Actor 调用元数据
-    ├── bag.proto        # BagActor 服务与请求、响应
-    ├── guild.proto      # GuildActor 服务与请求、响应
-    └── push.proto       # 面向网关的流式推送
+proto/mote/public/v1/
+├── req.proto           # ReqEnvelope、业务上行和 KCP 输入
+├── resp.proto          # RespEnvelope、业务响应、推送和 KCP 快照
+├── enum.proto          # 比赛模式、阶段和操作枚举
+├── error.proto         # 共用错误响应 RespError
+└── struct.proto        # Round、Fighter 等嵌套结构
+
+server/proto/
+├── req.proto           # 内部 RPC 请求
+├── resp.proto          # 内部 RPC 响应
+├── game.proto          # Player、Match 和 Battle 的 Actor 服务
+└── relay.proto         # Gateway 间的转交服务
 ```
 
 已实现 [actor.proto](../proto/mote/cluster/v1/actor.proto) 和 [push.proto](../proto/mote/cluster/v1/push.proto)。框架自用的 Go 协议生成到 `framework/transport/rpc/wire/`，见[生成命令](../framework/transport/rpc/README.md#观测与验证)。
 
-游戏已接入[登录、登出和闯关协议](../proto/mote/public/v1/game.proto)。[业务内部 RPC](../server/proto/game.proto) 只在服务端使用，Go 代码输出到 `server/internal/gen/`。Godot 通过 [GDScript 编解码](../client/net/game_codec.gd) 读写公共消息。[项目生成命令](../server/README.md#修改协议)
+[公开协议](../proto/mote/public/v1/)使用大驼峰消息名。上行以 `Req` 开头，响应和主动推送以 `Resp` 开头。枚举与嵌套数据结构按业务含义命名。[业务内部 RPC](../server/proto/game.proto) 只在服务端使用，Go 代码输出到 `server/internal/gen/`。Godot 通过 [GDScript 编解码](../client/net/game_codec.gd) 读写公共消息。[项目生成命令](../server/README.md#修改协议)
 
 后续计划用 Buf 统一检查协议和生成代码。CI 检查生成差异与向后兼容。删除字段时保留编号和名称，见 [Protobuf 字段兼容规则](https://protobuf.dev/programming-guides/proto3/)。
 
@@ -85,28 +84,25 @@ go test ./cmd/protoc-gen-mote
 | 6 | `WorldSnapshot` | 返回地图资源版本、自己和附近实体，客户端加载后开放输入 |
 | 7 | `POST /api/v1/logout` | 撤销会话，关闭关联连接，触发离线存档 |
 
-信封用 `oneof` 区分消息体。示意片段如下，引用类型在各业务文件中定义。
+当前 WebSocket 信封用 `oneof` 区分消息体。下面节选 [req.proto](../proto/mote/public/v1/req.proto) 中的登录和匹配字段，对应的下行信封见 [resp.proto](../proto/mote/public/v1/resp.proto)。
 
 ```proto
-message ClientEnvelope {
+message ReqEnvelope {
   uint32 version = 1;
   uint32 seq = 2;
+  reserved 20;
   oneof body {
-    EnterWorld enter_world = 10;
-    MoveInput move_input = 11;
-    JoinMatch join_match = 12;
+    ReqLogin login = 22;
+    ReqMatch match = 25;
+    ReqGetMatch get_match = 26;
   }
-}
-
-message MoveInput {
-  sint32 dx = 1;
-  sint32 dy = 2;
 }
 ```
 
-- `seq` 在每条新连接从 1 递增。服务端从会话注入身份和连接代次，拒绝不合法的消息类型、阶段或方向值。`dx` 和 `dy` 各取 −1、0、1，斜向由服务端归一化。坐标按地图像素表示，原点在左上角。
-- `ServerEnvelope` 携带版本、地图步号 `tick`、已处理输入序号 `ack` 和消息体。`WorldSnapshot` 包含地图资源版本、自己和可见实体。`WorldDelta` 包括新增、更新、移除列表。更新使用可判断字段是否存在的字段定义，允许显式归零。
-- `JoinMatch` 请求参赛。`MatchStarted` 切换场景，随后以新地图快照初始化。`MatchFinished` 返回结果和比赛 ID。`SessionReplaced` 终止重连，`ErrorResponse` 提供错误码和可重试标志。Godot 客户端协议用十进制字符串表示业务 ID，网关校验并转换为服务端统一使用的 `int64`。
+- `seq` 在每条新连接从 1 递增，通知回执使用 0。`RespEnvelope.ack` 对应请求序号，主动推送使用 0。`RespError.code` 传递错误码字符串。
+- `ReqMatch` 入队，`RespMatchReady` 通知匹配成功。首次入场和重登均使用 `ReqGetMatch` 查询，`RespGetMatch` 返回战斗服地址与一次性凭证。业务编号使用十进制字符串。
+- `ReqBattleInput` 和 `RespBattleSnapshot` 通过 KCP 直连 Battle，使用 4 字节大端长度前缀。详见[生存匹配与 KCP 同步](../server/README.md#生存匹配与-kcp-同步)。
+- 后续地图增量计划支持新增、更新和移除列表。更新使用可判断字段是否存在的字段定义，允许显式归零。
 - 两端用 `tests/fixtures/proto/` 的二进制样例双向解码，覆盖未知字段、空载荷、错误版本、零值和旧版回放。版本不支持时提示刷新或资源不兼容。
 
 ## 3. 回放读取

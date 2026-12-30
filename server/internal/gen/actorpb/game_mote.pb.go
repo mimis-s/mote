@@ -29,10 +29,12 @@ func NewPlayerRef(id int64) PlayerRef { return PlayerRef{TypedRef: actor.TypedRe
 
 // PlayerHandler 由目标 Actor 实现，组内、本地跨组和远端共用。
 type PlayerHandler interface {
-	Login(actor.Context, *gamepb.AccountLogin) (*gamepb.PlayerProfile, error)
-	Challenge(actor.Context, *PlayRequest) (*gamepb.BattleResult, error)
-	Deliver(actor.Context, *PlayerEvent) (*DeliveryResult, error)
-	NextNotice(actor.Context, *NoticeRequest) (*NoticeResult, error)
+	Login(actor.Context, *gamepb.ReqLogin) (*gamepb.RespLogin, error)
+	Challenge(actor.Context, *ReqPlay) (*gamepb.RespChallenge, error)
+	Deliver(actor.Context, *ReqDeliver) (*RespDeliver, error)
+	NextNotice(actor.Context, *ReqNextNotice) (*RespNextNotice, error)
+	Match(actor.Context, *gamepb.ReqMatch) (*gamepb.RespMatch, error)
+	GetMatch(actor.Context, *gamepb.ReqGetMatch) (*gamepb.RespGetMatch, error)
 }
 
 type motePlayerServer struct {
@@ -54,15 +56,15 @@ func PlayerFactory[T, D any, P interface {
 	return actor.GRPCFactory(create, &PlayerActor_ServiceDesc, NewPlayerActorServer, subscriptions...)
 }
 
-func (r PlayerRef) Login(c actor.Context, in *gamepb.AccountLogin) (*gamepb.PlayerProfile, error) {
+func (r PlayerRef) Login(c actor.Context, in *gamepb.ReqLogin) (*gamepb.RespLogin, error) {
 	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: PlayerActor_Login_FullMethodName}, in, PlayerHandler.Login,
-		func(ctx context.Context, conn grpc.ClientConnInterface, input *gamepb.AccountLogin) (*gamepb.PlayerProfile, error) {
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *gamepb.ReqLogin) (*gamepb.RespLogin, error) {
 			return NewPlayerActorClient(conn).Login(ctx, input)
 		})
 	return out, err
 }
 
-func (s *motePlayerServer) Login(ctx context.Context, in *gamepb.AccountLogin) (*gamepb.PlayerProfile, error) {
+func (s *motePlayerServer) Login(ctx context.Context, in *gamepb.ReqLogin) (*gamepb.RespLogin, error) {
 	var from actor.Role
 	if s.role != nil {
 		from = s.role(ctx)
@@ -73,15 +75,15 @@ func (s *motePlayerServer) Login(ctx context.Context, in *gamepb.AccountLogin) (
 	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.Login)
 }
 
-func (r PlayerRef) Challenge(c actor.Context, in *PlayRequest) (*gamepb.BattleResult, error) {
+func (r PlayerRef) Challenge(c actor.Context, in *ReqPlay) (*gamepb.RespChallenge, error) {
 	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: PlayerActor_Challenge_FullMethodName}, in, PlayerHandler.Challenge,
-		func(ctx context.Context, conn grpc.ClientConnInterface, input *PlayRequest) (*gamepb.BattleResult, error) {
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *ReqPlay) (*gamepb.RespChallenge, error) {
 			return NewPlayerActorClient(conn).Challenge(ctx, input)
 		})
 	return out, err
 }
 
-func (s *motePlayerServer) Challenge(ctx context.Context, in *PlayRequest) (*gamepb.BattleResult, error) {
+func (s *motePlayerServer) Challenge(ctx context.Context, in *ReqPlay) (*gamepb.RespChallenge, error) {
 	var from actor.Role
 	if s.role != nil {
 		from = s.role(ctx)
@@ -92,15 +94,15 @@ func (s *motePlayerServer) Challenge(ctx context.Context, in *PlayRequest) (*gam
 	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.Challenge)
 }
 
-func (r PlayerRef) Deliver(c actor.Context, in *PlayerEvent) (*DeliveryResult, error) {
+func (r PlayerRef) Deliver(c actor.Context, in *ReqDeliver) (*RespDeliver, error) {
 	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: PlayerActor_Deliver_FullMethodName}, in, PlayerHandler.Deliver,
-		func(ctx context.Context, conn grpc.ClientConnInterface, input *PlayerEvent) (*DeliveryResult, error) {
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *ReqDeliver) (*RespDeliver, error) {
 			return NewPlayerActorClient(conn).Deliver(ctx, input)
 		})
 	return out, err
 }
 
-func (s *motePlayerServer) Deliver(ctx context.Context, in *PlayerEvent) (*DeliveryResult, error) {
+func (s *motePlayerServer) Deliver(ctx context.Context, in *ReqDeliver) (*RespDeliver, error) {
 	var from actor.Role
 	if s.role != nil {
 		from = s.role(ctx)
@@ -111,15 +113,15 @@ func (s *motePlayerServer) Deliver(ctx context.Context, in *PlayerEvent) (*Deliv
 	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.Deliver)
 }
 
-func (r PlayerRef) NextNotice(c actor.Context, in *NoticeRequest) (*NoticeResult, error) {
+func (r PlayerRef) NextNotice(c actor.Context, in *ReqNextNotice) (*RespNextNotice, error) {
 	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: PlayerActor_NextNotice_FullMethodName}, in, PlayerHandler.NextNotice,
-		func(ctx context.Context, conn grpc.ClientConnInterface, input *NoticeRequest) (*NoticeResult, error) {
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *ReqNextNotice) (*RespNextNotice, error) {
 			return NewPlayerActorClient(conn).NextNotice(ctx, input)
 		})
 	return out, err
 }
 
-func (s *motePlayerServer) NextNotice(ctx context.Context, in *NoticeRequest) (*NoticeResult, error) {
+func (s *motePlayerServer) NextNotice(ctx context.Context, in *ReqNextNotice) (*RespNextNotice, error) {
 	var from actor.Role
 	if s.role != nil {
 		from = s.role(ctx)
@@ -128,6 +130,101 @@ func (s *motePlayerServer) NextNotice(ctx context.Context, in *NoticeRequest) (*
 		return nil, rpc.Reject(codes.PermissionDenied, "未取得可信调用角色")
 	}
 	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.NextNotice)
+}
+
+func (r PlayerRef) Match(c actor.Context, in *gamepb.ReqMatch) (*gamepb.RespMatch, error) {
+	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: PlayerActor_Match_FullMethodName}, in, PlayerHandler.Match,
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *gamepb.ReqMatch) (*gamepb.RespMatch, error) {
+			return NewPlayerActorClient(conn).Match(ctx, input)
+		})
+	return out, err
+}
+
+func (s *motePlayerServer) Match(ctx context.Context, in *gamepb.ReqMatch) (*gamepb.RespMatch, error) {
+	var from actor.Role
+	if s.role != nil {
+		from = s.role(ctx)
+	}
+	if from < actor.Gateway || from > actor.Public {
+		return nil, rpc.Reject(codes.PermissionDenied, "未取得可信调用角色")
+	}
+	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.Match)
+}
+
+func (r PlayerRef) GetMatch(c actor.Context, in *gamepb.ReqGetMatch) (*gamepb.RespGetMatch, error) {
+	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: PlayerActor_GetMatch_FullMethodName}, in, PlayerHandler.GetMatch,
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *gamepb.ReqGetMatch) (*gamepb.RespGetMatch, error) {
+			return NewPlayerActorClient(conn).GetMatch(ctx, input)
+		})
+	return out, err
+}
+
+func (s *motePlayerServer) GetMatch(ctx context.Context, in *gamepb.ReqGetMatch) (*gamepb.RespGetMatch, error) {
+	var from actor.Role
+	if s.role != nil {
+		from = s.role(ctx)
+	}
+	if from < actor.Gateway || from > actor.Public {
+		return nil, rpc.Reject(codes.PermissionDenied, "未取得可信调用角色")
+	}
+	return actor.Receive(s.runtime, ctx, from, PlayerKind, in, PlayerHandler.GetMatch)
+}
+
+// MatchKind 是 Protobuf 服务全名，部署服务和路由策略由 Go 声明。
+const MatchKind = "mote.game.v1.MatchActor"
+
+type moteMatchKind struct{}
+
+func (moteMatchKind) ActorKind() string { return MatchKind }
+
+// MatchRef 只保存业务编号，不绑定运行时或节点。
+type MatchRef struct {
+	actor.TypedRef[moteMatchKind] // 逻辑实例编号。
+}
+
+func NewMatchRef(id int64) MatchRef { return MatchRef{TypedRef: actor.TypedRef[moteMatchKind](id)} }
+
+// MatchHandler 由目标 Actor 实现，组内、本地跨组和远端共用。
+type MatchHandler interface {
+	Update(actor.Context, *gamepb.ReqMatch) (*gamepb.RespMatch, error)
+}
+
+type moteMatchServer struct {
+	UnimplementedMatchActorServer                                  // 保持 gRPC 服务前向兼容。
+	runtime                       *actor.Runtime                   // 本节点运行时。
+	role                          func(context.Context) actor.Role // 读取已认证对端的角色。
+}
+
+// NewMatchActorServer 创建接收适配器，role 必须从服务端受信身份解析角色。
+func NewMatchActorServer(r *actor.Runtime, role func(context.Context) actor.Role) MatchActorServer {
+	return &moteMatchServer{runtime: r, role: role}
+}
+
+// MatchFactory 将实例构造函数和 gRPC 适配器登记为同一个执行组成员。
+func MatchFactory[T, D any, P interface {
+	*T
+	MatchHandler
+}](create func(context.Context, int64, *D) (*T, error), subscriptions ...actor.Subscription[T]) actor.Member {
+	return actor.GRPCFactory(create, &MatchActor_ServiceDesc, NewMatchActorServer, subscriptions...)
+}
+
+func (r MatchRef) Update(c actor.Context, in *gamepb.ReqMatch) (*gamepb.RespMatch, error) {
+	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: MatchActor_Update_FullMethodName}, in, MatchHandler.Update,
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *gamepb.ReqMatch) (*gamepb.RespMatch, error) {
+			return NewMatchActorClient(conn).Update(ctx, input)
+		})
+	return out, err
+}
+
+func (s *moteMatchServer) Update(ctx context.Context, in *gamepb.ReqMatch) (*gamepb.RespMatch, error) {
+	var from actor.Role
+	if s.role != nil {
+		from = s.role(ctx)
+	}
+	if from < actor.Gateway || from > actor.Public {
+		return nil, rpc.Reject(codes.PermissionDenied, "未取得可信调用角色")
+	}
+	return actor.Receive(s.runtime, ctx, from, MatchKind, in, MatchHandler.Update)
 }
 
 // BattleKind 是 Protobuf 服务全名，部署服务和路由策略由 Go 声明。
@@ -146,7 +243,7 @@ func NewBattleRef(id int64) BattleRef { return BattleRef{TypedRef: actor.TypedRe
 
 // BattleHandler 由目标 Actor 实现，组内、本地跨组和远端共用。
 type BattleHandler interface {
-	Fight(actor.Context, *FightRequest) (*gamepb.BattleResult, error)
+	Fight(actor.Context, *ReqFight) (*gamepb.RespChallenge, error)
 }
 
 type moteBattleServer struct {
@@ -168,15 +265,15 @@ func BattleFactory[T, D any, P interface {
 	return actor.GRPCFactory(create, &BattleActor_ServiceDesc, NewBattleActorServer, subscriptions...)
 }
 
-func (r BattleRef) Fight(c actor.Context, in *FightRequest) (*gamepb.BattleResult, error) {
+func (r BattleRef) Fight(c actor.Context, in *ReqFight) (*gamepb.RespChallenge, error) {
 	out, _, err := actor.Invoke(c, r.Ref(), router.Request{Method: BattleActor_Fight_FullMethodName}, in, BattleHandler.Fight,
-		func(ctx context.Context, conn grpc.ClientConnInterface, input *FightRequest) (*gamepb.BattleResult, error) {
+		func(ctx context.Context, conn grpc.ClientConnInterface, input *ReqFight) (*gamepb.RespChallenge, error) {
 			return NewBattleActorClient(conn).Fight(ctx, input)
 		})
 	return out, err
 }
 
-func (s *moteBattleServer) Fight(ctx context.Context, in *FightRequest) (*gamepb.BattleResult, error) {
+func (s *moteBattleServer) Fight(ctx context.Context, in *ReqFight) (*gamepb.RespChallenge, error) {
 	var from actor.Role
 	if s.role != nil {
 		from = s.role(ctx)

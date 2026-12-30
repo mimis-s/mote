@@ -1,6 +1,6 @@
 # Godot 客户端文件与验收
 
-[客户端架构](architecture.md) · [启动方式](../../client/README.md) · [公共协议](../../proto/mote/public/v1/game.proto)
+[客户端架构](architecture.md) · [启动方式](../../client/README.md) · [公共协议](../../proto/mote/public/v1/)
 
 ```text
 client/

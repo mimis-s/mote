@@ -26,7 +26,7 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type SessionClient interface {
-	Forward(ctx context.Context, in *ForwardRequest, opts ...grpc.CallOption) (*DeliveryResult, error)
+	Forward(ctx context.Context, in *ReqForward, opts ...grpc.CallOption) (*RespDeliver, error)
 }
 
 type sessionClient struct {
@@ -37,8 +37,8 @@ func NewSessionClient(cc grpc.ClientConnInterface) SessionClient {
 	return &sessionClient{cc}
 }
 
-func (c *sessionClient) Forward(ctx context.Context, in *ForwardRequest, opts ...grpc.CallOption) (*DeliveryResult, error) {
-	out := new(DeliveryResult)
+func (c *sessionClient) Forward(ctx context.Context, in *ReqForward, opts ...grpc.CallOption) (*RespDeliver, error) {
+	out := new(RespDeliver)
 	err := c.cc.Invoke(ctx, Session_Forward_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -50,7 +50,7 @@ func (c *sessionClient) Forward(ctx context.Context, in *ForwardRequest, opts ..
 // All implementations must embed UnimplementedSessionServer
 // for forward compatibility
 type SessionServer interface {
-	Forward(context.Context, *ForwardRequest) (*DeliveryResult, error)
+	Forward(context.Context, *ReqForward) (*RespDeliver, error)
 	mustEmbedUnimplementedSessionServer()
 }
 
@@ -58,7 +58,7 @@ type SessionServer interface {
 type UnimplementedSessionServer struct {
 }
 
-func (UnimplementedSessionServer) Forward(context.Context, *ForwardRequest) (*DeliveryResult, error) {
+func (UnimplementedSessionServer) Forward(context.Context, *ReqForward) (*RespDeliver, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Forward not implemented")
 }
 func (UnimplementedSessionServer) mustEmbedUnimplementedSessionServer() {}
@@ -75,7 +75,7 @@ func RegisterSessionServer(s grpc.ServiceRegistrar, srv SessionServer) {
 }
 
 func _Session_Forward_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ForwardRequest)
+	in := new(ReqForward)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ func _Session_Forward_Handler(srv interface{}, ctx context.Context, dec func(int
 		FullMethod: Session_Forward_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(SessionServer).Forward(ctx, req.(*ForwardRequest))
+		return srv.(SessionServer).Forward(ctx, req.(*ReqForward))
 	}
 	return interceptor(ctx, in, info, handler)
 }

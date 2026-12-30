@@ -1,6 +1,6 @@
 extends RefCounted
 
-# 仅实现 proto/mote/public/v1/game.proto 当前使用的正整数、字符串和嵌套消息。
+# 仅实现 proto/mote/public/v1/ 下 req.proto 和 resp.proto 当前使用的正整数、字符串和嵌套消息。
 const VERSION := 1
 const PROFILE := 20
 const CHALLENGE := 21
@@ -41,7 +41,7 @@ static func login(seq: int, account: String, epoch := "") -> PackedByteArray:
 	body.append_array(name_bytes)
 	if not epoch.is_empty():
 		var value := epoch.to_utf8_buffer()
-		body.append(34)  # AccountLogin.session_epoch，字段 4。
+		body.append(34)  # ReqLogin.session_epoch，字段 4。
 		body.append_array(_uint(value.size()))
 		body.append_array(value)
 	return _envelope(seq, LOGIN, body)

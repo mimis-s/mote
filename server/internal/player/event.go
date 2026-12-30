@@ -17,7 +17,7 @@ type PlayerNotice struct {
 	Text                string `json:"text"`    // 通知正文。
 }
 
-func (p *Player) Deliver(ctx actor.Context, in *actorpb.PlayerEvent) (*actorpb.DeliveryResult, error) {
+func (p *Player) Deliver(ctx actor.Context, in *actorpb.ReqDeliver) (*actorpb.RespDeliver, error) {
 	if in.GetPlayerId() != ctx.Self().ID || ctx.Origin().ID != ctx.Self().ID || in.GetEventId() != ctx.RequestID() {
 		return nil, actor.ErrForbidden
 	}
@@ -25,7 +25,7 @@ func (p *Player) Deliver(ctx actor.Context, in *actorpb.PlayerEvent) (*actorpb.D
 	if err := p.rt.HandleTargeted(p, ctx, m); err != nil {
 		return nil, err
 	}
-	return &actorpb.DeliveryResult{Completed: true}, nil
+	return &actorpb.RespDeliver{Completed: true}, nil
 }
 
 func (p *Player) onNotice(ctx actor.Context, n PlayerNotice) error {
@@ -38,7 +38,7 @@ func (p *Player) onNotice(ctx actor.Context, n PlayerNotice) error {
 }
 
 // NextNotice 只处理当前会话所属玩家的收件箱。回执重试不会删除原文或跳过其他通知。
-func (p *Player) NextNotice(ctx actor.Context, req *actorpb.NoticeRequest) (*actorpb.NoticeResult, error) {
+func (p *Player) NextNotice(ctx actor.Context, req *actorpb.ReqNextNotice) (*actorpb.RespNextNotice, error) {
 	id := ctx.Self().ID
 	if id <= 0 || ctx.Origin().ID != id || ctx.Caller() != ctx.Origin() {
 		return nil, actor.ErrForbidden
@@ -53,9 +53,9 @@ func (p *Player) NextNotice(ctx actor.Context, req *actorpb.NoticeRequest) (*act
 	if err != nil {
 		return nil, err
 	}
-	out := new(actorpb.NoticeResult)
+	out := new(actorpb.RespNextNotice)
 	if n != nil {
-		out.Notice = &gamepb.Notice{EventId: strconv.FormatInt(n.EventID, 10), Text: n.Text}
+		out.Notice = &gamepb.RespNotice{EventId: strconv.FormatInt(n.EventID, 10), Text: n.Text}
 	}
 	return out, nil
 }

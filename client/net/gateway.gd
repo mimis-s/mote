@@ -59,14 +59,14 @@ func _connect_gateway() -> void:
 func challenge(stage: int) -> void:
 	if online and _deadline == 0:
 		_stage = stage
-		_send(Codec.challenge(_seq + 1, stage), "Challenge")
+		_send(Codec.challenge(_seq + 1, stage), "ReqChallenge")
 
 
 func logout() -> void:
 	if is_reconnecting():
 		_disconnect("")
 	elif online and _deadline == 0:
-		_send(Codec.logout(_seq + 1), "Logout")
+		_send(Codec.logout(_seq + 1), "ReqLogout")
 
 
 func _send(data: PackedByteArray, protocol: String) -> void:
@@ -97,7 +97,7 @@ func _process(_delta: float) -> void:
 				if is_reconnecting() and _epoch.is_empty():
 					_disconnect("登录已失效，请重新登录")
 					return
-				_send(Codec.login(1, _account, _epoch), "AccountLogin")
+				_send(Codec.login(1, _account, _epoch), "ReqLogin")
 			elif _socket.get_available_packet_count() > 0:
 				var data := _socket.get_packet()
 				if _socket.was_string_packet() or data.size() > 65536:
@@ -110,10 +110,10 @@ func _process(_delta: float) -> void:
 
 func _receive(msg: Dictionary, size_bytes: int) -> void:
 	if msg.has("event_id") and online:
-		if _protocol == "Logout":
+		if _protocol == "ReqLogout":
 			return  # 登出已在途，留到下次登录补发。
 		var event_id: String = msg.event_id
-		_log("收到下行 protocol=Notice event_id=%s bytes=%d" % [event_id, size_bytes])
+		_log("收到下行 protocol=RespNotice event_id=%s bytes=%d" % [event_id, size_bytes])
 		if not _seen_notices.has(event_id):
 			_seen_notices.append(event_id)
 			if _seen_notices.size() > 100:
@@ -124,7 +124,7 @@ func _receive(msg: Dictionary, size_bytes: int) -> void:
 		if _socket.put_packet(ack) != OK:
 			_network_failure("通知回执发送失败")
 			return
-		_log("发送上行 protocol=NoticeAck event_id=%s bytes=%d" % [event_id, ack.size()])
+		_log("发送上行 protocol=ReqNoticeAck event_id=%s bytes=%d" % [event_id, ack.size()])
 		return
 	var stats := "ack=%s bytes=%d rtt_ms=%d" % [msg.get("ack", "?"), size_bytes, Time.get_ticks_msec() - _sent_at]
 	if _deadline == 0 or msg.get("ack") != _seq:
@@ -133,7 +133,7 @@ func _receive(msg: Dictionary, size_bytes: int) -> void:
 		return
 	_deadline = 0
 	if msg.has("error"):
-		_log("收到下行 protocol=ErrorResponse %s code=%s" % [stats, msg.error])
+		_log("收到下行 protocol=RespError %s code=%s" % [stats, msg.error])
 		if is_reconnecting() and msg.error == "UNAVAILABLE":
 			_network_failure("服务暂不可用")
 			return
@@ -142,10 +142,10 @@ func _receive(msg: Dictionary, size_bytes: int) -> void:
 			"SESSION_REPLACED": "账号已在其他设备登录", "SESSION_EXPIRED": "登录已失效，请重新登录",
 		}
 		_disconnect(errors.get(msg.error, "请求失败 · " + msg.error))
-	elif _protocol == "Logout" and msg.has("logged_out"):
-		_log("收到下行 protocol=LoggedOut " + stats)
+	elif _protocol == "ReqLogout" and msg.has("logged_out"):
+		_log("收到下行 protocol=RespLogout " + stats)
 		_disconnect("")
-	elif _protocol == "AccountLogin" and msg.has("player_id"):
+	elif _protocol == "ReqLogin" and msg.has("player_id"):
 		if is_reconnecting() and (msg.player_id != _player_id or msg.account != _account or msg.session_epoch != _epoch):
 			_disconnect("重连角色不一致，请重新登录")
 			return
@@ -154,11 +154,11 @@ func _receive(msg: Dictionary, size_bytes: int) -> void:
 		_epoch = msg.session_epoch
 		msg.erase("session_epoch")
 		_attempt = 0
-		_log("收到下行 protocol=PlayerProfile %s attack=%d" % [stats, msg.attack])
+		_log("收到下行 protocol=RespLogin %s attack=%d" % [stats, msg.attack])
 		online = true
 		logged_in.emit(msg)
-	elif online and _protocol == "Challenge" and msg.get("stage") == _stage:
-		_log("收到下行 protocol=BattleResult %s battle_id=%s stage=%d won=%s rounds=%d" % [
+	elif online and _protocol == "ReqChallenge" and msg.get("stage") == _stage:
+		_log("收到下行 protocol=RespChallenge %s battle_id=%s stage=%d won=%s rounds=%d" % [
 			stats, msg.battle_id, msg.stage, msg.won, msg.rounds.size()])
 		battle_received.emit(msg)
 	else:
@@ -167,7 +167,7 @@ func _receive(msg: Dictionary, size_bytes: int) -> void:
 
 func _network_failure(reason: String) -> void:
 	# 登出请求从发送开始即终止重连资格，即使回包丢失也不能重新登录。
-	if _protocol == "Logout":
+	if _protocol == "ReqLogout":
 		_disconnect("")
 		return
 	if _socket != null and _socket.get_ready_state() == WebSocketPeer.STATE_CLOSED and _socket.get_close_code() == SESSION_REPLACED:

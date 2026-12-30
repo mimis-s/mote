@@ -108,13 +108,18 @@ func authorize(method string, call *wire.Call) error {
 	}
 	switch method {
 	case actorpb.Session_Forward_FullMethodName, actorpb.PlayerActor_Deliver_FullMethodName, actorpb.PlayerActor_NextNotice_FullMethodName,
-		actorpb.PlayerActor_Login_FullMethodName, actorpb.PlayerActor_Challenge_FullMethodName:
+		actorpb.PlayerActor_Login_FullMethodName, actorpb.PlayerActor_Challenge_FullMethodName,
+		actorpb.PlayerActor_Match_FullMethodName, actorpb.PlayerActor_GetMatch_FullMethodName:
 		if len(call.Stack) == 1 && call.Caller.Kind == gateway.SessionKind && call.Caller.Id == id && call.Stack[0].Id == id && call.TargetId == id {
 			return nil
 		}
-	case actorpb.BattleActor_Fight_FullMethodName:
+	case actorpb.BattleActor_Fight_FullMethodName, actorpb.MatchActor_Update_FullMethodName:
+		target := call.RequestId
+		if method == actorpb.MatchActor_Update_FullMethodName {
+			target = 1
+		}
 		if len(call.Stack) == 2 && call.Stack[0].Id == id && call.Caller.Kind == actorpb.PlayerKind && call.Caller.Id == id && call.Stack[1].GetKind() == actorpb.PlayerKind &&
-			call.Stack[1].GetId() == id && call.TargetId == call.RequestId && call.RequestId > 0 {
+			call.Stack[1].GetId() == id && call.TargetId == target && call.RequestId > 0 {
 			return nil
 		}
 	}

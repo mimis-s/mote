@@ -60,10 +60,10 @@ func TestAttackAfterHandoff(t *testing.T) {
 	}
 }
 
-func resume(t *testing.T, c *websocket.Conn, name, epoch string) *gamepb.ServerEnvelope {
+func resume(t *testing.T, c *websocket.Conn, name, epoch string) *gamepb.RespEnvelope {
 	t.Helper()
-	return send(t, c, &gamepb.ClientEnvelope{Version: 1, Seq: 1, Body: &gamepb.ClientEnvelope_Login{
-		Login: &gamepb.AccountLogin{Account: name, SessionEpoch: &epoch},
+	return send(t, c, &gamepb.ReqEnvelope{Version: 1, Seq: 1, Body: &gamepb.ReqEnvelope_Login{
+		Login: &gamepb.ReqLogin{Account: name, SessionEpoch: &epoch},
 	}})
 }
 
@@ -227,7 +227,7 @@ func checkSessionHandoff(t *testing.T, dial func(string) *websocket.Conn, first,
 		// 模拟令牌被替换但旧网关漏收通知，下一次上行必须被拒绝。
 		const newer = "replacement"
 		must(t, cache.Set(key, newer))
-		req := &gamepb.ClientEnvelope{Version: 1, Seq: 3, Body: &gamepb.ClientEnvelope_Challenge{Challenge: &gamepb.Challenge{Stage: 1}}}
+		req := &gamepb.ReqEnvelope{Version: 1, Seq: 3, Body: &gamepb.ReqEnvelope_Challenge{Challenge: &gamepb.ReqChallenge{Stage: 1}}}
 		data, err := proto.Marshal(req)
 		must(t, err)
 		must(t, conn.WriteMessage(websocket.BinaryMessage, data))

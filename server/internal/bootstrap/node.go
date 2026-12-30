@@ -14,7 +14,9 @@ import (
 	"github.com/mimis-s/mote/framework/transport/mq"
 	"github.com/mimis-s/mote/framework/transport/rpc"
 	"github.com/mimis-s/mote/server/internal/battle"
+	"github.com/mimis-s/mote/server/internal/contest"
 	"github.com/mimis-s/mote/server/internal/gateway"
+	"github.com/mimis-s/mote/server/internal/match"
 	"github.com/mimis-s/mote/server/internal/player"
 )
 
@@ -23,7 +25,7 @@ func Build(args []string) (*app.Application, error) {
 	if err != nil {
 		return nil, err
 	}
-	b.Add(di.SingleProvide(config.Section[logger.Config]("logger")), di.Single[*logger.Logger](), di.Single[*actor.Runtime]())
+	b.Add(di.SingleProvide(config.Section[logger.Config]("logger")), di.Single[*logger.Logger](), di.Single[*actor.Runtime](), di.Single[*contest.Store]())
 	registry.RegisterFromConfig(b, registry.WithLogger())
 	router.Register(b)
 	rpc.RegisterFromConfig(b)
@@ -36,5 +38,5 @@ func Build(args []string) (*app.Application, error) {
 		return nil, err
 	}
 	// 依赖先启动，停服时先关闭网关。
-	return b.AddService(battle.Service{}, player.Service{}, gateway.Service{}).Build()
+	return b.AddService(battle.Service{}, match.Service{}, player.Service{}, gateway.Service{}).Build()
 }

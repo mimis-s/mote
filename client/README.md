@@ -47,4 +47,4 @@ godot --headless --path client --script res://tests/game_test.gd
 
 追加 `-- --idle` 可在登录后额外等待 130 秒，验证客户端仍使用原连接，随后继续闯关。指定测试服时使用 `-- ws://127.0.0.1:8080/ws/v1 --idle`。
 
-[客户端架构](../docs/client/architecture.md) · [目录与验收](../docs/client/layout.md) · [公共协议](../proto/mote/public/v1/game.proto) · [游戏服务端](../server/README.md)
+[客户端架构](../docs/client/architecture.md) · [目录与验收](../docs/client/layout.md) · [公共协议](../proto/mote/public/v1/) · [游戏服务端](../server/README.md)

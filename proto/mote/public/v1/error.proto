@@ -1,0 +1,8 @@
+syntax = "proto3";
+package mote.public.v1;
+option go_package = "github.com/mimis-s/mote/server/internal/gen/gamepb";
+
+// 所有 WebSocket 请求共用错误响应，错误码沿用客户端识别的字符串。
+message RespError {
+  string code = 1;
+}

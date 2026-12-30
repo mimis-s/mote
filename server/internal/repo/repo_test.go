@@ -10,6 +10,7 @@ import (
 
 	"github.com/mimis-s/mote/framework/config"
 	"github.com/mimis-s/mote/framework/di"
+	"github.com/mimis-s/mote/server/internal/match"
 	"github.com/mimis-s/mote/server/internal/repo"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
@@ -36,7 +37,12 @@ func TestRepoAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	player := node.Service("player")
-	others := []*di.Container{node, node.Service("gateway"), node.Service("battle")}
+	battleScope, matchScope := node.Service("battle"), node.Service("match")
+
+	if err := (match.Service{}).Register(matchScope); err != nil {
+		t.Fatal(err)
+	}
+	others := []*di.Container{node, node.Service("gateway"), battleScope, matchScope}
 	if err := repo.RegisterPlayer(player, 20); err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +50,12 @@ func TestRepoAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, scope := range others {
+		if _, err := di.Resolve[*mongo.Client](scope); err == nil {
+			t.Fatalf("%s 不应获得 MongoDB 客户端", scope.Name())
+		}
+		if _, err := di.Resolve[*mongo.Collection](scope); err == nil {
+			t.Fatalf("%s 不应获得 MongoDB 集合", scope.Name())
+		}
 		if _, err := di.Resolve[repo.Login](scope); err == nil {
 			t.Fatalf("%s 不应获得登录仓储", scope.Name())
 		}

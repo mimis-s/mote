@@ -24,16 +24,20 @@ const (
 	PlayerActor_Challenge_FullMethodName  = "/mote.game.v1.PlayerActor/Challenge"
 	PlayerActor_Deliver_FullMethodName    = "/mote.game.v1.PlayerActor/Deliver"
 	PlayerActor_NextNotice_FullMethodName = "/mote.game.v1.PlayerActor/NextNotice"
+	PlayerActor_Match_FullMethodName      = "/mote.game.v1.PlayerActor/Match"
+	PlayerActor_GetMatch_FullMethodName   = "/mote.game.v1.PlayerActor/GetMatch"
 )
 
 // PlayerActorClient is the client API for PlayerActor service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type PlayerActorClient interface {
-	Login(ctx context.Context, in *gamepb.AccountLogin, opts ...grpc.CallOption) (*gamepb.PlayerProfile, error)
-	Challenge(ctx context.Context, in *PlayRequest, opts ...grpc.CallOption) (*gamepb.BattleResult, error)
-	Deliver(ctx context.Context, in *PlayerEvent, opts ...grpc.CallOption) (*DeliveryResult, error)
-	NextNotice(ctx context.Context, in *NoticeRequest, opts ...grpc.CallOption) (*NoticeResult, error)
+	Login(ctx context.Context, in *gamepb.ReqLogin, opts ...grpc.CallOption) (*gamepb.RespLogin, error)
+	Challenge(ctx context.Context, in *ReqPlay, opts ...grpc.CallOption) (*gamepb.RespChallenge, error)
+	Deliver(ctx context.Context, in *ReqDeliver, opts ...grpc.CallOption) (*RespDeliver, error)
+	NextNotice(ctx context.Context, in *ReqNextNotice, opts ...grpc.CallOption) (*RespNextNotice, error)
+	Match(ctx context.Context, in *gamepb.ReqMatch, opts ...grpc.CallOption) (*gamepb.RespMatch, error)
+	GetMatch(ctx context.Context, in *gamepb.ReqGetMatch, opts ...grpc.CallOption) (*gamepb.RespGetMatch, error)
 }
 
 type playerActorClient struct {
@@ -44,8 +48,8 @@ func NewPlayerActorClient(cc grpc.ClientConnInterface) PlayerActorClient {
 	return &playerActorClient{cc}
 }
 
-func (c *playerActorClient) Login(ctx context.Context, in *gamepb.AccountLogin, opts ...grpc.CallOption) (*gamepb.PlayerProfile, error) {
-	out := new(gamepb.PlayerProfile)
+func (c *playerActorClient) Login(ctx context.Context, in *gamepb.ReqLogin, opts ...grpc.CallOption) (*gamepb.RespLogin, error) {
+	out := new(gamepb.RespLogin)
 	err := c.cc.Invoke(ctx, PlayerActor_Login_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -53,8 +57,8 @@ func (c *playerActorClient) Login(ctx context.Context, in *gamepb.AccountLogin, 
 	return out, nil
 }
 
-func (c *playerActorClient) Challenge(ctx context.Context, in *PlayRequest, opts ...grpc.CallOption) (*gamepb.BattleResult, error) {
-	out := new(gamepb.BattleResult)
+func (c *playerActorClient) Challenge(ctx context.Context, in *ReqPlay, opts ...grpc.CallOption) (*gamepb.RespChallenge, error) {
+	out := new(gamepb.RespChallenge)
 	err := c.cc.Invoke(ctx, PlayerActor_Challenge_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -62,8 +66,8 @@ func (c *playerActorClient) Challenge(ctx context.Context, in *PlayRequest, opts
 	return out, nil
 }
 
-func (c *playerActorClient) Deliver(ctx context.Context, in *PlayerEvent, opts ...grpc.CallOption) (*DeliveryResult, error) {
-	out := new(DeliveryResult)
+func (c *playerActorClient) Deliver(ctx context.Context, in *ReqDeliver, opts ...grpc.CallOption) (*RespDeliver, error) {
+	out := new(RespDeliver)
 	err := c.cc.Invoke(ctx, PlayerActor_Deliver_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -71,9 +75,27 @@ func (c *playerActorClient) Deliver(ctx context.Context, in *PlayerEvent, opts .
 	return out, nil
 }
 
-func (c *playerActorClient) NextNotice(ctx context.Context, in *NoticeRequest, opts ...grpc.CallOption) (*NoticeResult, error) {
-	out := new(NoticeResult)
+func (c *playerActorClient) NextNotice(ctx context.Context, in *ReqNextNotice, opts ...grpc.CallOption) (*RespNextNotice, error) {
+	out := new(RespNextNotice)
 	err := c.cc.Invoke(ctx, PlayerActor_NextNotice_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *playerActorClient) Match(ctx context.Context, in *gamepb.ReqMatch, opts ...grpc.CallOption) (*gamepb.RespMatch, error) {
+	out := new(gamepb.RespMatch)
+	err := c.cc.Invoke(ctx, PlayerActor_Match_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *playerActorClient) GetMatch(ctx context.Context, in *gamepb.ReqGetMatch, opts ...grpc.CallOption) (*gamepb.RespGetMatch, error) {
+	out := new(gamepb.RespGetMatch)
+	err := c.cc.Invoke(ctx, PlayerActor_GetMatch_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -84,10 +106,12 @@ func (c *playerActorClient) NextNotice(ctx context.Context, in *NoticeRequest, o
 // All implementations must embed UnimplementedPlayerActorServer
 // for forward compatibility
 type PlayerActorServer interface {
-	Login(context.Context, *gamepb.AccountLogin) (*gamepb.PlayerProfile, error)
-	Challenge(context.Context, *PlayRequest) (*gamepb.BattleResult, error)
-	Deliver(context.Context, *PlayerEvent) (*DeliveryResult, error)
-	NextNotice(context.Context, *NoticeRequest) (*NoticeResult, error)
+	Login(context.Context, *gamepb.ReqLogin) (*gamepb.RespLogin, error)
+	Challenge(context.Context, *ReqPlay) (*gamepb.RespChallenge, error)
+	Deliver(context.Context, *ReqDeliver) (*RespDeliver, error)
+	NextNotice(context.Context, *ReqNextNotice) (*RespNextNotice, error)
+	Match(context.Context, *gamepb.ReqMatch) (*gamepb.RespMatch, error)
+	GetMatch(context.Context, *gamepb.ReqGetMatch) (*gamepb.RespGetMatch, error)
 	mustEmbedUnimplementedPlayerActorServer()
 }
 
@@ -95,17 +119,23 @@ type PlayerActorServer interface {
 type UnimplementedPlayerActorServer struct {
 }
 
-func (UnimplementedPlayerActorServer) Login(context.Context, *gamepb.AccountLogin) (*gamepb.PlayerProfile, error) {
+func (UnimplementedPlayerActorServer) Login(context.Context, *gamepb.ReqLogin) (*gamepb.RespLogin, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Login not implemented")
 }
-func (UnimplementedPlayerActorServer) Challenge(context.Context, *PlayRequest) (*gamepb.BattleResult, error) {
+func (UnimplementedPlayerActorServer) Challenge(context.Context, *ReqPlay) (*gamepb.RespChallenge, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Challenge not implemented")
 }
-func (UnimplementedPlayerActorServer) Deliver(context.Context, *PlayerEvent) (*DeliveryResult, error) {
+func (UnimplementedPlayerActorServer) Deliver(context.Context, *ReqDeliver) (*RespDeliver, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Deliver not implemented")
 }
-func (UnimplementedPlayerActorServer) NextNotice(context.Context, *NoticeRequest) (*NoticeResult, error) {
+func (UnimplementedPlayerActorServer) NextNotice(context.Context, *ReqNextNotice) (*RespNextNotice, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method NextNotice not implemented")
+}
+func (UnimplementedPlayerActorServer) Match(context.Context, *gamepb.ReqMatch) (*gamepb.RespMatch, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Match not implemented")
+}
+func (UnimplementedPlayerActorServer) GetMatch(context.Context, *gamepb.ReqGetMatch) (*gamepb.RespGetMatch, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetMatch not implemented")
 }
 func (UnimplementedPlayerActorServer) mustEmbedUnimplementedPlayerActorServer() {}
 
@@ -121,7 +151,7 @@ func RegisterPlayerActorServer(s grpc.ServiceRegistrar, srv PlayerActorServer) {
 }
 
 func _PlayerActor_Login_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(gamepb.AccountLogin)
+	in := new(gamepb.ReqLogin)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -133,13 +163,13 @@ func _PlayerActor_Login_Handler(srv interface{}, ctx context.Context, dec func(i
 		FullMethod: PlayerActor_Login_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PlayerActorServer).Login(ctx, req.(*gamepb.AccountLogin))
+		return srv.(PlayerActorServer).Login(ctx, req.(*gamepb.ReqLogin))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
 func _PlayerActor_Challenge_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(PlayRequest)
+	in := new(ReqPlay)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -151,13 +181,13 @@ func _PlayerActor_Challenge_Handler(srv interface{}, ctx context.Context, dec fu
 		FullMethod: PlayerActor_Challenge_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PlayerActorServer).Challenge(ctx, req.(*PlayRequest))
+		return srv.(PlayerActorServer).Challenge(ctx, req.(*ReqPlay))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
 func _PlayerActor_Deliver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(PlayerEvent)
+	in := new(ReqDeliver)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -169,13 +199,13 @@ func _PlayerActor_Deliver_Handler(srv interface{}, ctx context.Context, dec func
 		FullMethod: PlayerActor_Deliver_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PlayerActorServer).Deliver(ctx, req.(*PlayerEvent))
+		return srv.(PlayerActorServer).Deliver(ctx, req.(*ReqDeliver))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
 func _PlayerActor_NextNotice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(NoticeRequest)
+	in := new(ReqNextNotice)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -187,7 +217,43 @@ func _PlayerActor_NextNotice_Handler(srv interface{}, ctx context.Context, dec f
 		FullMethod: PlayerActor_NextNotice_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PlayerActorServer).NextNotice(ctx, req.(*NoticeRequest))
+		return srv.(PlayerActorServer).NextNotice(ctx, req.(*ReqNextNotice))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PlayerActor_Match_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(gamepb.ReqMatch)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PlayerActorServer).Match(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PlayerActor_Match_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PlayerActorServer).Match(ctx, req.(*gamepb.ReqMatch))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PlayerActor_GetMatch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(gamepb.ReqGetMatch)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PlayerActorServer).GetMatch(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PlayerActor_GetMatch_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PlayerActorServer).GetMatch(ctx, req.(*gamepb.ReqGetMatch))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -215,6 +281,104 @@ var PlayerActor_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "NextNotice",
 			Handler:    _PlayerActor_NextNotice_Handler,
 		},
+		{
+			MethodName: "Match",
+			Handler:    _PlayerActor_Match_Handler,
+		},
+		{
+			MethodName: "GetMatch",
+			Handler:    _PlayerActor_GetMatch_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "game.proto",
+}
+
+const (
+	MatchActor_Update_FullMethodName = "/mote.game.v1.MatchActor/Update"
+)
+
+// MatchActorClient is the client API for MatchActor service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+type MatchActorClient interface {
+	Update(ctx context.Context, in *gamepb.ReqMatch, opts ...grpc.CallOption) (*gamepb.RespMatch, error)
+}
+
+type matchActorClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewMatchActorClient(cc grpc.ClientConnInterface) MatchActorClient {
+	return &matchActorClient{cc}
+}
+
+func (c *matchActorClient) Update(ctx context.Context, in *gamepb.ReqMatch, opts ...grpc.CallOption) (*gamepb.RespMatch, error) {
+	out := new(gamepb.RespMatch)
+	err := c.cc.Invoke(ctx, MatchActor_Update_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// MatchActorServer is the server API for MatchActor service.
+// All implementations must embed UnimplementedMatchActorServer
+// for forward compatibility
+type MatchActorServer interface {
+	Update(context.Context, *gamepb.ReqMatch) (*gamepb.RespMatch, error)
+	mustEmbedUnimplementedMatchActorServer()
+}
+
+// UnimplementedMatchActorServer must be embedded to have forward compatible implementations.
+type UnimplementedMatchActorServer struct {
+}
+
+func (UnimplementedMatchActorServer) Update(context.Context, *gamepb.ReqMatch) (*gamepb.RespMatch, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Update not implemented")
+}
+func (UnimplementedMatchActorServer) mustEmbedUnimplementedMatchActorServer() {}
+
+// UnsafeMatchActorServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to MatchActorServer will
+// result in compilation errors.
+type UnsafeMatchActorServer interface {
+	mustEmbedUnimplementedMatchActorServer()
+}
+
+func RegisterMatchActorServer(s grpc.ServiceRegistrar, srv MatchActorServer) {
+	s.RegisterService(&MatchActor_ServiceDesc, srv)
+}
+
+func _MatchActor_Update_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(gamepb.ReqMatch)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MatchActorServer).Update(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MatchActor_Update_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MatchActorServer).Update(ctx, req.(*gamepb.ReqMatch))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// MatchActor_ServiceDesc is the grpc.ServiceDesc for MatchActor service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var MatchActor_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "mote.game.v1.MatchActor",
+	HandlerType: (*MatchActorServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Update",
+			Handler:    _MatchActor_Update_Handler,
+		},
 	},
 	Streams:  []grpc.StreamDesc{},
 	Metadata: "game.proto",
@@ -228,7 +392,7 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type BattleActorClient interface {
-	Fight(ctx context.Context, in *FightRequest, opts ...grpc.CallOption) (*gamepb.BattleResult, error)
+	Fight(ctx context.Context, in *ReqFight, opts ...grpc.CallOption) (*gamepb.RespChallenge, error)
 }
 
 type battleActorClient struct {
@@ -239,8 +403,8 @@ func NewBattleActorClient(cc grpc.ClientConnInterface) BattleActorClient {
 	return &battleActorClient{cc}
 }
 
-func (c *battleActorClient) Fight(ctx context.Context, in *FightRequest, opts ...grpc.CallOption) (*gamepb.BattleResult, error) {
-	out := new(gamepb.BattleResult)
+func (c *battleActorClient) Fight(ctx context.Context, in *ReqFight, opts ...grpc.CallOption) (*gamepb.RespChallenge, error) {
+	out := new(gamepb.RespChallenge)
 	err := c.cc.Invoke(ctx, BattleActor_Fight_FullMethodName, in, out, opts...)
 	if err != nil {
 		return nil, err
@@ -252,7 +416,7 @@ func (c *battleActorClient) Fight(ctx context.Context, in *FightRequest, opts ..
 // All implementations must embed UnimplementedBattleActorServer
 // for forward compatibility
 type BattleActorServer interface {
-	Fight(context.Context, *FightRequest) (*gamepb.BattleResult, error)
+	Fight(context.Context, *ReqFight) (*gamepb.RespChallenge, error)
 	mustEmbedUnimplementedBattleActorServer()
 }
 
@@ -260,7 +424,7 @@ type BattleActorServer interface {
 type UnimplementedBattleActorServer struct {
 }
 
-func (UnimplementedBattleActorServer) Fight(context.Context, *FightRequest) (*gamepb.BattleResult, error) {
+func (UnimplementedBattleActorServer) Fight(context.Context, *ReqFight) (*gamepb.RespChallenge, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Fight not implemented")
 }
 func (UnimplementedBattleActorServer) mustEmbedUnimplementedBattleActorServer() {}
@@ -277,7 +441,7 @@ func RegisterBattleActorServer(s grpc.ServiceRegistrar, srv BattleActorServer) {
 }
 
 func _BattleActor_Fight_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(FightRequest)
+	in := new(ReqFight)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -289,7 +453,7 @@ func _BattleActor_Fight_Handler(srv interface{}, ctx context.Context, dec func(i
 		FullMethod: BattleActor_Fight_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(BattleActorServer).Fight(ctx, req.(*FightRequest))
+		return srv.(BattleActorServer).Fight(ctx, req.(*ReqFight))
 	}
 	return interceptor(ctx, in, info, handler)
 }

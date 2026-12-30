@@ -1,0 +1,10 @@
+# 匹配节点只管理队列和房间交接，不需要配置玩家存储。
+logger:
+  level: debug
+registry:
+  namespace: mote-dev
+  endpoint: "127.0.0.1:9104"
+  redis:
+    addrs: ["127.0.0.1:6379"]
+rpc:
+  port: 9104

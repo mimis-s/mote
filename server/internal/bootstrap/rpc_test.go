@@ -8,6 +8,19 @@ import (
 	"github.com/mimis-s/mote/server/internal/gen/actorpb"
 )
 
+func TestMatchPermissions(t *testing.T) {
+	session := &wire.Reference{Kind: gateway.SessionKind, Id: 7}
+	player := &wire.Reference{Kind: actorpb.PlayerKind, Id: 7}
+	call := &wire.Call{Origin: session, Caller: player, Stack: []*wire.Reference{session, player}, TargetId: 1, RequestId: 5}
+	if authorize(actorpb.MatchActor_Update_FullMethodName, call) != nil {
+		t.Fatal("玩家不能进入匹配队列")
+	}
+	call.TargetId = 2
+	if authorize(actorpb.MatchActor_Update_FullMethodName, call) == nil {
+		t.Fatal("接受了未授权的匹配实例")
+	}
+}
+
 func TestRejectInvalidChain(t *testing.T) {
 	session := &wire.Reference{Kind: gateway.SessionKind, Id: 7}
 	player := &wire.Reference{Kind: actorpb.PlayerKind, Id: 7}

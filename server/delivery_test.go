@@ -129,8 +129,8 @@ func TestPlayerDelivery(t *testing.T) {
 			}
 			ack := func(c *websocket.Conn, eventID int64) {
 				t.Helper()
-				raw, err := proto.Marshal(&gamepb.ClientEnvelope{Version: 1, Body: &gamepb.ClientEnvelope_NoticeAck{
-					NoticeAck: &gamepb.NoticeAck{EventId: fmt.Sprint(eventID)},
+				raw, err := proto.Marshal(&gamepb.ReqEnvelope{Version: 1, Body: &gamepb.ReqEnvelope_NoticeAck{
+					NoticeAck: &gamepb.ReqNoticeAck{EventId: fmt.Sprint(eventID)},
 				}})
 				must(t, err)
 				must(t, c.WriteMessage(websocket.BinaryMessage, raw))

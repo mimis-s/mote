@@ -177,7 +177,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseUnsupportedData, "protobuf only"), time.Now().Add(time.Second))
 			return
 		}
-		in := new(gamepb.ClientEnvelope)
+		in := new(gamepb.ReqEnvelope)
 		if err := proto.Unmarshal(data, in); err != nil {
 			log.Warn("上行协议解码失败", "bytes", len(data), "error", err)
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInvalidFramePayloadData, "invalid protobuf"), time.Now().Add(time.Second))
@@ -189,7 +189,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 				log.Debug("忽略无效通知回执", "bytes", len(data))
 				continue
 			}
-			log.Debug("收到上行", "protocol", "NoticeAck", "event_id", notices.pending, "bytes", len(data))
+			log.Debug("收到上行", "protocol", "ReqNoticeAck", "event_id", notices.pending, "bytes", len(data))
 			if !notices.advance(s, user, log) {
 				return
 			}
@@ -197,7 +197,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		}
 		// 在入口分配整条调用链的编号，让进入邮箱之前的日志也能关联到 Player 和 Battle。
 		requestID, err := uid.New()
-		var out *gamepb.ServerEnvelope
+		var out *gamepb.RespEnvelope
 		if err != nil {
 			log.Warn("上行请求发号失败", "seq", in.Seq, "bytes", len(data), "error", err)
 			out = failure(in.Seq, "UNAVAILABLE")
@@ -224,7 +224,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 				if err != nil || playerID <= 0 {
 					return
 				}
-				next := &binding{id: playerID, account: profile.Account, conn: conn, wake: make(chan struct{}, 1)}
+				next := &binding{id: playerID, account: profile.Account, conn: conn, wake: make(chan struct{}, 1), ready: make(chan string, 1)}
 				ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 				err = s.bind(ctx, next, ref.ID, req.RequestID, in.GetLogin().SessionEpoch)
 				cancel()
@@ -264,7 +264,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if failure := out.GetError(); failure != nil {
-			log.Warn("下行错误响应", "ack", out.Ack, "request_id", int64(requestID), "protocol", "ErrorResponse",
+			log.Warn("下行错误响应", "ack", out.Ack, "request_id", int64(requestID), "protocol", "RespError",
 				"bytes", len(data), "code", failure.Code, "elapsed", time.Since(start))
 		} else if log.Enabled(s.ctx, slog.LevelDebug) {
 			log.Debug("发送下行", "ack", out.Ack, "request_id", int64(requestID), "protocol", bodyName(out),
@@ -308,8 +308,8 @@ func (s *Server) runSession(req actor.Request, b *binding, handle func(*Session,
 	})
 }
 
-func (s *Server) dispatch(req actor.Request, in *gamepb.ClientEnvelope, b *binding) *gamepb.ServerEnvelope {
-	var out *gamepb.ServerEnvelope
+func (s *Server) dispatch(req actor.Request, in *gamepb.ReqEnvelope, b *binding) *gamepb.RespEnvelope {
+	var out *gamepb.RespEnvelope
 	err := s.runSession(req, b, func(session *Session, c actor.Context) error {
 		var err error
 		out, err = session.handle(c, in, b)

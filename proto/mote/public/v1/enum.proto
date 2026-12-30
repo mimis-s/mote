@@ -1,0 +1,25 @@
+syntax = "proto3";
+package mote.public.v1;
+option go_package = "github.com/mimis-s/mote/server/internal/gen/gamepb";
+
+// 两个模式独立排队，共用同一套对局同步协议。
+enum MatchMode {
+  MODE_UNSPECIFIED = 0;
+  FIREARMS = 1;
+  BLADES = 2;
+}
+
+enum MatchPhase {
+  IDLE = 0;
+  QUEUED = 1;
+  PLAYING = 2;
+  FINISHED = 3;
+}
+
+enum MatchAction {
+  UNSPECIFIED = 0;
+  JOIN = 1;   // 只入队，成功后等待 RespMatchReady。
+  CANCEL = 2; // 仅允许取消指定队列。
+  reserved 3;
+  LEAVE = 4;  // 退出指定对局，进行中视为弃权。
+}

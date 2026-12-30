@@ -1,0 +1,13 @@
+syntax = "proto3";
+package mote.game.v1;
+option go_package = "github.com/mimis-s/mote/server/internal/gen/actorpb";
+
+import "mote/public/v1/resp.proto";
+
+message RespNextNotice {
+  mote.public.v1.RespNotice notice = 1; // 未设置表示收件箱已清空。
+}
+
+message RespDeliver {
+  bool completed = 1;
+}

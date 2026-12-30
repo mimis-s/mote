@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/mimis-s/mote/framework/app"
 	"github.com/mimis-s/mote/framework/registry"
+	"github.com/mimis-s/mote/server/internal/contest"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -31,6 +32,7 @@ type binding struct {
 	replaced atomic.Bool     // 标记顶号，后续帧只参与关闭握手。
 	once     sync.Once       // 只发一次关闭帧。
 	conn     *websocket.Conn // 用于顶号时发送关闭帧。
+	ready    chan string     // 最新匹配成功提示，比赛详情由外围查询获取。
 	wake     chan struct{}   // 容量为一，只提示收件箱有变化，不在内存堆积消息。
 }
 
@@ -63,16 +65,20 @@ type owner struct {
 }
 
 type online struct {
-	reg    *registry.Registry    // 读取网关身份并校验节点租约。
-	local  sync.Map              // 单点玩家编号对应在线连接或短期离线代次。
-	tokens sync.Map              // 集群只按令牌查找本机旧连接。
-	db     redis.UniversalClient // 集群共享在线归属。
-	prefix string                // 按注册域隔离不同环境。
-	sub    *redis.PubSub         // 跨网关顶号通知。
-	done   chan struct{}         // 等待订阅循环退出。
+	store     *contest.Store        // 比赛通知来源。
+	matches   *redis.PubSub         // 本机所有连接共用一个订阅。
+	matchDone chan struct{}         // 退出前等待比赛通知结束。
+	reg       *registry.Registry    // 读取网关身份并校验节点租约。
+	local     sync.Map              // 本机在线连接，单点还保留短期离线代次。
+	tokens    sync.Map              // 集群只按令牌查找本机旧连接。
+	db        redis.UniversalClient // 集群共享在线归属。
+	prefix    string                // 按注册域隔离不同环境。
+	sub       *redis.PubSub         // 跨网关顶号通知。
+	done      chan struct{}         // 等待订阅循环退出。
 }
 
-func (o *online) Constructor(mode app.Mode, cfg registry.Config, reg *registry.Registry) error {
+func (o *online) Constructor(mode app.Mode, cfg registry.Config, reg *registry.Registry, store *contest.Store) error {
+	o.store = store
 	if mode == app.Standalone {
 		return nil
 	}
@@ -96,6 +102,15 @@ func (o *online) Init(context.Context) error { return nil }
 func (o *online) Stop(context.Context) error { return o.Close() }
 
 func (o *online) Start(ctx context.Context) error {
+	if o.store.Enabled() {
+		sub, err := o.store.Subscribe(ctx, "ready")
+		if err != nil {
+			return err
+		}
+		o.matches = sub
+		o.matchDone = make(chan struct{})
+		go o.pushMatches()
+	}
 	if o.db == nil {
 		return nil
 	}
@@ -117,7 +132,31 @@ func (o *online) Start(ctx context.Context) error {
 	return nil
 }
 
+func (o *online) pushMatches() {
+	defer close(o.matchDone)
+	for msg := range o.matches.Channel() {
+		var m contest.Meta
+		if json.Unmarshal([]byte(msg.Payload), &m) != nil {
+			continue
+		}
+		mid := strconv.FormatInt(m.ID, 10)
+		for _, id := range m.Players {
+			value, _ := o.local.Load(id)
+			if b, ok := value.(*binding); ok && !b.replaced.Load() {
+				select {
+				case b.ready <- mid:
+				default:
+				}
+			}
+		}
+	}
+}
+
 func (o *online) Close() error {
+	if o.matches != nil {
+		_ = o.matches.Close()
+		<-o.matchDone
+	}
 	if o.db == nil {
 		return nil
 	}
@@ -201,6 +240,7 @@ func (o *online) login(ctx context.Context, b *binding, connection, requestID in
 		}
 		return errSessionExpired
 	}
+	o.local.Store(b.id, b)
 	return nil
 }
 
@@ -266,6 +306,7 @@ func (o *online) disconnect(ctx context.Context, b *binding) error {
 		}
 		return nil
 	}
+	o.local.CompareAndDelete(b.id, b)
 	o.tokens.Delete(b.token)
 	return unbind.Run(ctx, o.db, o.keys(b), b.token, "disconnect").Err()
 }
@@ -280,6 +321,7 @@ func (o *online) logout(ctx context.Context, b *binding) error {
 	if err := unbind.Run(ctx, o.db, o.keys(b), b.token, "logout").Err(); err != nil {
 		return err
 	}
+	o.local.CompareAndDelete(b.id, b)
 	o.tokens.Delete(b.token)
 	return nil
 }

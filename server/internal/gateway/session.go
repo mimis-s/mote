@@ -43,16 +43,34 @@ func newSession(_ context.Context, _ int64, deps *sessionDeps) (*Session, error)
 	return &Session{owners: deps.Owners}, nil
 }
 
-func failure(seq uint32, code string) *gamepb.ServerEnvelope {
-	return &gamepb.ServerEnvelope{Version: version, Ack: seq, Body: &gamepb.ServerEnvelope_Error{
-		Error: &gamepb.ErrorResponse{Code: code},
+func failure(seq uint32, code string) *gamepb.RespEnvelope {
+	return &gamepb.RespEnvelope{Version: version, Ack: seq, Body: &gamepb.RespEnvelope_Error{
+		Error: &gamepb.RespError{Code: code},
 	}}
 }
 
-func (s *Session) handle(ctx actor.Context, msg *gamepb.ClientEnvelope, b *binding) (*gamepb.ServerEnvelope, error) {
-	out := &gamepb.ServerEnvelope{Version: version, Ack: msg.Seq}
+func (s *Session) handle(ctx actor.Context, msg *gamepb.ReqEnvelope, b *binding) (*gamepb.RespEnvelope, error) {
+	out := &gamepb.RespEnvelope{Version: version, Ack: msg.Seq}
 	switch body := msg.Body.(type) {
-	case *gamepb.ClientEnvelope_Login:
+	case *gamepb.ReqEnvelope_Match:
+		if b == nil {
+			return failure(msg.Seq, "LOGIN_REQUIRED"), nil
+		}
+		result, err := actorpb.NewPlayerRef(b.id).Match(ctx, body.Match)
+		if err != nil {
+			return nil, err
+		}
+		out.Body = &gamepb.RespEnvelope_Match{Match: result}
+	case *gamepb.ReqEnvelope_GetMatch_:
+		if b == nil {
+			return failure(msg.Seq, "LOGIN_REQUIRED"), nil
+		}
+		result, err := actorpb.NewPlayerRef(b.id).GetMatch(ctx, body.GetMatch_)
+		if err != nil {
+			return nil, err
+		}
+		out.Body = &gamepb.RespEnvelope_MatchInfo{MatchInfo: result}
+	case *gamepb.ReqEnvelope_Login:
 		if b != nil {
 			return failure(msg.Seq, "ALREADY_LOGGED_IN"), nil
 		}
@@ -62,27 +80,27 @@ func (s *Session) handle(ctx actor.Context, msg *gamepb.ClientEnvelope, b *bindi
 				return failure(msg.Seq, "SESSION_EXPIRED"), nil
 			}
 			// Player 只需要区分只读重连和首次登录，代次留在 Gateway 校验。
-			login = &gamepb.AccountLogin{Account: login.Account, SessionEpoch: new(string)}
+			login = &gamepb.ReqLogin{Account: login.Account, SessionEpoch: new(string)}
 		}
 		profile, err := actorpb.NewPlayerRef(ctx.Self().ID).Login(ctx, login)
 		if err != nil {
 			return nil, err
 		}
-		out.Body = &gamepb.ServerEnvelope_Profile{Profile: profile}
-	case *gamepb.ClientEnvelope_Logout:
+		out.Body = &gamepb.RespEnvelope_Profile{Profile: profile}
+	case *gamepb.ReqEnvelope_Logout:
 		if b == nil {
 			return failure(msg.Seq, "LOGIN_REQUIRED"), nil
 		}
-		out.Body = &gamepb.ServerEnvelope_LoggedOut{LoggedOut: &gamepb.LoggedOut{}}
-	case *gamepb.ClientEnvelope_Challenge:
+		out.Body = &gamepb.RespEnvelope_LoggedOut{LoggedOut: &gamepb.RespLogout{}}
+	case *gamepb.ReqEnvelope_Challenge:
 		if b == nil {
 			return failure(msg.Seq, "LOGIN_REQUIRED"), nil
 		}
-		result, err := actorpb.NewPlayerRef(b.id).Challenge(ctx, &actorpb.PlayRequest{Account: b.account, Challenge: body.Challenge})
+		result, err := actorpb.NewPlayerRef(b.id).Challenge(ctx, &actorpb.ReqPlay{Account: b.account, Challenge: body.Challenge})
 		if err != nil {
 			return nil, err
 		}
-		out.Body = &gamepb.ServerEnvelope_Result{Result: result}
+		out.Body = &gamepb.RespEnvelope_Result{Result: result}
 	default:
 		return failure(msg.Seq, "BAD_MESSAGE"), nil
 	}

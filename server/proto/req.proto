@@ -1,0 +1,32 @@
+syntax = "proto3";
+package mote.game.v1;
+option go_package = "github.com/mimis-s/mote/server/internal/gen/actorpb";
+
+import "mote/public/v1/req.proto";
+
+message ReqPlay {
+  string account = 1; // 由网关从已登录的会话填入。
+  mote.public.v1.ReqChallenge challenge = 2;
+}
+
+message ReqFight {
+  uint32 stage = 1; // 挑战的关卡。
+  int32 attack = 2; // 由 Player 提供的攻击力。
+}
+
+message ReqNextNotice {
+  int64 confirmed_id = 1; // 为零时只读取，非零时先确认上一条。
+}
+
+// 仅传输原始事件。事件类型与载荷仍在 Go 业务层定义。
+message ReqDeliver {
+  int64 player_id = 1;
+  int64 event_id = 2;
+  string name = 3;
+  bytes data = 4;
+}
+
+message ReqForward {
+  string owner = 1;
+  ReqDeliver message = 2;
+}

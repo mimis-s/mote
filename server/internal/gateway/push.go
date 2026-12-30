@@ -81,8 +81,10 @@ func (n *noticeStream) advance(s *Server, b *binding, log *slog.Logger) bool {
 func (s *Server) nextPacket(conn *websocket.Conn, packets <-chan packet, idle *time.Timer, b *binding, notices *noticeStream, log *slog.Logger) (packet, bool) {
 	for {
 		var wake <-chan struct{}
+		var ready <-chan string
 		var timeout <-chan time.Time
 		if b != nil && !b.replaced.Load() {
+			ready = b.ready
 			if notices.timer == nil {
 				wake = b.wake
 			} else {
@@ -97,6 +99,22 @@ func (s *Server) nextPacket(conn *websocket.Conn, packets <-chan packet, idle *t
 		case <-timeout:
 			log.Warn("通知回执超时", "event_id", notices.pending)
 			return packet{}, false
+		case mid := <-ready:
+			ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+			current, err := s.owners.current(ctx, b)
+			cancel()
+			if err != nil || !current {
+				return packet{}, false
+			}
+			data, err := proto.Marshal(&gamepb.RespEnvelope{Version: version, Body: &gamepb.RespEnvelope_MatchReady{MatchReady: &gamepb.RespMatchReady{MatchId: mid}}})
+			if err != nil {
+				return packet{}, false
+			}
+			_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+			if conn.WriteMessage(websocket.BinaryMessage, data) != nil {
+				return packet{}, false
+			}
+			log.Info("推送匹配成功", "match_id", mid, "bytes", len(data))
 		case <-wake:
 			if !notices.advance(s, b, log) {
 				return packet{}, false
@@ -148,10 +166,10 @@ func (s *Server) pushNext(b *binding, confirmed int64, log *slog.Logger) (int64,
 	}
 	ref := actor.Ref{Kind: SessionKind, ID: b.id}
 	req := actor.Request{Self: ref, Origin: ref, RequestID: int64(requestID)}
-	var result *actorpb.NoticeResult
+	var result *actorpb.RespNextNotice
 	err = s.runSession(req, b, func(_ *Session, c actor.Context) error {
 		var e error
-		result, e = actorpb.NewPlayerRef(b.id).NextNotice(c, &actorpb.NoticeRequest{ConfirmedId: confirmed})
+		result, e = actorpb.NewPlayerRef(b.id).NextNotice(c, &actorpb.ReqNextNotice{ConfirmedId: confirmed})
 		return e
 	})
 	n := result.GetNotice()
@@ -162,7 +180,7 @@ func (s *Server) pushNext(b *binding, confirmed int64, log *slog.Logger) (int64,
 	if err != nil || id <= 0 {
 		return 0, actor.ErrInvalidRequest
 	}
-	data, err := proto.Marshal(&gamepb.ServerEnvelope{Version: version, Body: &gamepb.ServerEnvelope_Notice{Notice: n}})
+	data, err := proto.Marshal(&gamepb.RespEnvelope{Version: version, Body: &gamepb.RespEnvelope_Notice{Notice: n}})
 	if err != nil {
 		return 0, err
 	}
@@ -171,6 +189,6 @@ func (s *Server) pushNext(b *binding, confirmed int64, log *slog.Logger) (int64,
 	if err := b.conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
 		return 0, err
 	}
-	log.Debug("发送下行", "protocol", "Notice", "event_id", id, "request_id", int64(requestID), "bytes", len(data))
+	log.Debug("发送下行", "protocol", "RespNotice", "event_id", id, "request_id", int64(requestID), "bytes", len(data))
 	return id, nil
 }

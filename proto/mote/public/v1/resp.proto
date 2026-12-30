@@ -1,0 +1,78 @@
+syntax = "proto3";
+package mote.public.v1;
+option go_package = "github.com/mimis-s/mote/server/internal/gen/gamepb";
+
+import "mote/public/v1/enum.proto";
+import "mote/public/v1/error.proto";
+import "mote/public/v1/struct.proto";
+
+// WebSocket 下行信封。响应使用请求序号，主动推送的 ack 为零。
+message RespEnvelope {
+  uint32 version = 1;
+  uint32 ack = 2;
+  string session_epoch = 3; // 仅登录成功时由 Gateway 下发，自动重连期间保持不变。
+  oneof body {
+    RespLogin profile = 20;
+    RespChallenge result = 21;
+    RespLogout logged_out = 23;
+    RespNotice notice = 24;
+    RespMatch match = 25;
+    RespGetMatch match_info = 26;
+    RespMatchReady match_ready = 27;
+    RespError error = 30;
+  }
+}
+
+message RespLogin {
+  string player_id = 1; // 十进制字符串，保持跨端编号精度。
+  int32 attack = 2;
+  string account = 3;
+}
+
+message RespLogout {}
+
+message RespNotice {
+  string event_id = 1; // 十进制事件编号，重投保持不变。
+  string text = 2;
+}
+
+message RespChallenge {
+  string battle_id = 1;
+  uint32 stage = 2;
+  bool won = 3;
+  repeated Round rounds = 4; // 按回合顺序保存双方剩余生命值。
+}
+
+message RespMatch {
+  string match_id = 1; // 从排队到结算保持不变。
+  MatchMode mode = 2;
+  MatchPhase phase = 3;
+  uint32 humans = 4;
+  uint32 bots = 5;
+  uint32 remaining_ms = 6; // 排队最迟开局倒计时。
+}
+
+// 匹配成功推送。客户端通过 ReqGetMatch 查询本人的入场凭证。
+message RespMatchReady {
+  string match_id = 1;
+}
+
+message RespGetMatch {
+  RespMatch status = 1;
+  string kcp_endpoint = 2;
+  bytes ticket = 3; // 只能在分配的战斗服兑换一次。
+  int64 started_at_ms = 4; // 服务端开局时间，Unix 毫秒。
+  uint32 map_seed = 5;
+}
+
+// KCP 独立下行，4 字节大端长度加 Protobuf 正文。
+message RespBattleSnapshot {
+  RespMatch status = 1;
+  uint32 tick = 2; // 从开局开始，每 50 毫秒推进一步。
+  uint32 input_ack = 3; // 本条连接已接受的最大输入序号。
+  uint32 map_seed = 4;
+  uint32 map_size = 5; // 地图边长，单位为厘米。
+  uint32 safe_radius = 6; // 首版安全区中心位于地图中心。
+  repeated Fighter fighters = 7;
+  string winner_id = 8;
+}

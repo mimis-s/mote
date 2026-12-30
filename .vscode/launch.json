@@ -10,7 +10,7 @@
             "cwd": "${workspaceFolder}",
             "args": [
                 "--mode", "standalone",
-                "--services", "gateway,player,battle",
+                "--services", "gateway,player,match,battle",
                 "--config", "server/config/standalone.yaml"
             ]
         }

@@ -13,6 +13,7 @@ import (
 	"github.com/mimis-s/mote/framework/di"
 	"github.com/mimis-s/mote/framework/logger"
 	"github.com/mimis-s/mote/framework/router"
+	"github.com/mimis-s/mote/server/internal/contest"
 	"github.com/mimis-s/mote/server/internal/gen/actorpb"
 	"github.com/mimis-s/mote/server/internal/gen/gamepb"
 	"github.com/mimis-s/mote/server/internal/repo"
@@ -39,6 +40,7 @@ func (Service) Declare() (app.Declaration, error) {
 }
 
 type dependencies struct {
+	Store   *contest.Store // 按登录身份查询当前对局。
 	Log     *logger.Logger // 由服务作用域注入的节点日志。
 	Login   repo.Login     // 账号登录与首次创号。
 	Combat  repo.Combat    // 按角色归属读取战斗属性。
@@ -47,6 +49,7 @@ type dependencies struct {
 }
 
 type Player struct {
+	store  *contest.Store // 比赛归属和入场凭证。
 	log    *slog.Logger   // 绑定服务名和玩家编号。
 	login  repo.Login     // 只能读取登录资料和首次创建角色。
 	combat repo.Combat    // 只读攻击力。
@@ -55,7 +58,7 @@ type Player struct {
 }
 
 func newPlayer(_ context.Context, id int64, deps *dependencies) (*Player, error) {
-	return &Player{login: deps.Login, combat: deps.Combat, inbox: deps.Inbox, rt: deps.Runtime, log: deps.Log.With("service", "player", "actor_id", id)}, nil
+	return &Player{store: deps.Store, login: deps.Login, combat: deps.Combat, inbox: deps.Inbox, rt: deps.Runtime, log: deps.Log.With("service", "player", "actor_id", id)}, nil
 }
 
 // 仅在调试时格式化明确允许输出的业务消息。保留战败标记和归零的血量。
@@ -84,8 +87,38 @@ func (p *Player) protocol(ctx actor.Context, direction string, msg proto.Message
 
 const initialAttack = 20
 
+// Match 只传递大厅请求和匹配进度。
+func (p *Player) Match(ctx actor.Context, req *gamepb.ReqMatch) (*gamepb.RespMatch, error) {
+	if ctx.Origin().ID != ctx.Self().ID || ctx.Caller() != ctx.Origin() {
+		return nil, actor.ErrForbidden
+	}
+	if req.GetAction() == gamepb.MatchAction_LEAVE {
+		mid, err := strconv.ParseInt(req.MatchId, 10, 64)
+		if err != nil || mid <= 0 || req.Mode != 0 {
+			return nil, actor.ErrInvalidRequest
+		}
+		ok, err := p.store.Leave(ctx, ctx.Self().ID, mid)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, actor.ErrInvalidRequest
+		}
+		return &gamepb.RespMatch{}, nil
+	}
+	return actorpb.NewMatchRef(1).Update(ctx, req)
+}
+
+// GetMatch 首次入场和重新登录共用查询入口，不依赖匹配服内存。
+func (p *Player) GetMatch(ctx actor.Context, _ *gamepb.ReqGetMatch) (*gamepb.RespGetMatch, error) {
+	if ctx.Origin().ID != ctx.Self().ID || ctx.Caller() != ctx.Origin() {
+		return nil, actor.ErrForbidden
+	}
+	return p.store.Query(ctx, ctx.Self().ID)
+}
+
 // 登录时按连接编号寻址，成功后网关绑定存档中的玩家编号。
-func (p *Player) Login(ctx actor.Context, req *gamepb.AccountLogin) (*gamepb.PlayerProfile, error) {
+func (p *Player) Login(ctx actor.Context, req *gamepb.ReqLogin) (*gamepb.RespLogin, error) {
 	if ctx.Origin().ID != ctx.Self().ID || ctx.Caller() != ctx.Origin() {
 		return nil, actor.ErrForbidden
 	}
@@ -106,15 +139,15 @@ func (p *Player) Login(ctx actor.Context, req *gamepb.AccountLogin) (*gamepb.Pla
 	if err != nil {
 		return nil, err
 	}
-	p.log.DebugContext(ctx, "协议上行", "request_id", ctx.RequestID(), "protocol", "AccountLogin", "data", protocolData{&gamepb.AccountLogin{Account: req.Account}})
-	out := &gamepb.PlayerProfile{PlayerId: strconv.FormatInt(r.PlayerID, 10), Account: r.Account, Attack: r.Attack}
+	p.log.DebugContext(ctx, "协议上行", "request_id", ctx.RequestID(), "protocol", "ReqLogin", "data", protocolData{&gamepb.ReqLogin{Account: req.Account}})
+	out := &gamepb.RespLogin{PlayerId: strconv.FormatInt(r.PlayerID, 10), Account: r.Account, Attack: r.Attack}
 	// 只有 Gateway 校验代次并绑定成功后，才算完成登录。
 	p.log.InfoContext(ctx, "角色资料已加载", "request_id", ctx.RequestID(), "player_id", r.PlayerID, "created", created)
-	p.log.DebugContext(ctx, "协议下行", "request_id", ctx.RequestID(), "player_id", r.PlayerID, "protocol", "PlayerProfile", "data", protocolData{out})
+	p.log.DebugContext(ctx, "协议下行", "request_id", ctx.RequestID(), "player_id", r.PlayerID, "protocol", "RespLogin", "data", protocolData{out})
 	return out, nil
 }
 
-func (p *Player) Challenge(ctx actor.Context, in *actorpb.PlayRequest) (*gamepb.BattleResult, error) {
+func (p *Player) Challenge(ctx actor.Context, in *actorpb.ReqPlay) (*gamepb.RespChallenge, error) {
 	if ctx.Origin().ID != ctx.Self().ID {
 		p.log.WarnContext(ctx, "拒绝跨玩家挑战", "request_id", ctx.RequestID(), "origin_id", ctx.Origin().ID)
 		return nil, actor.ErrForbidden
@@ -136,7 +169,7 @@ func (p *Player) Challenge(ctx actor.Context, in *actorpb.PlayRequest) (*gamepb.
 	if err != nil {
 		return nil, err
 	}
-	fight := &actorpb.FightRequest{Stage: req.Stage, Attack: attack}
+	fight := &actorpb.ReqFight{Stage: req.Stage, Attack: attack}
 	p.protocol(ctx, "调用 Battle.Fight", fight)
 	out, err := actorpb.NewBattleRef(ctx.RequestID()).Fight(ctx, fight)
 	if err != nil {

@@ -1,0 +1,54 @@
+syntax = "proto3";
+package mote.public.v1;
+option go_package = "github.com/mimis-s/mote/server/internal/gen/gamepb";
+
+import "mote/public/v1/enum.proto";
+
+// 每条 WebSocket 上行消息对应一个信封。业务序号从 1 开始，通知回执使用 0。
+message ReqEnvelope {
+  uint32 version = 1;
+  uint32 seq = 2;
+  reserved 20;
+  oneof body {
+    ReqChallenge challenge = 21;
+    ReqLogin login = 22;
+    ReqLogout logout = 23;
+    ReqNoticeAck notice_ack = 24;
+    ReqMatch match = 25;
+    ReqGetMatch get_match = 26;
+  }
+}
+
+// 账号首次登录时自动创建角色。
+message ReqLogin {
+  string account = 1;
+  reserved 2, 3;
+  optional string session_epoch = 4; // 省略表示主动登录。携带时只能恢复原会话，空值也不能顶号。
+}
+
+message ReqLogout {}
+
+message ReqNoticeAck {
+  string event_id = 1; // 仅确认当前连接收到的通知。
+}
+
+message ReqChallenge {
+  uint32 stage = 1; // 关卡编号，当前支持 1 到 3。
+}
+
+message ReqMatch {
+  MatchAction action = 1;
+  MatchMode mode = 2;
+  string match_id = 3;
+}
+
+// 取当前登录角色的比赛，无需客户端保存比赛编号。
+message ReqGetMatch {}
+
+// KCP 独立上行，4 字节大端长度加 Protobuf 正文，不套 WebSocket 信封。
+message ReqBattleInput {
+  bytes ticket = 1; // 仅首帧携带，不同时传移动。
+  uint32 seq = 2; // 每条 KCP 连接独立递增，零表示保活。
+  sint32 move_x = 3; // 方向分量范围 [-100, 100]。
+  sint32 move_y = 4;
+}

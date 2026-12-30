@@ -28,7 +28,7 @@ func (DispatchProvider) Constructor(rt *actor.Runtime, clients *rpc.ClientCache)
 		if route.Kind != actorpb.PlayerKind {
 			return actor.ErrNotFound
 		}
-		msg := &actorpb.PlayerEvent{PlayerId: m.PlayerID, EventId: m.ID, Name: m.Name, Data: m.Data}
+		msg := &actorpb.ReqDeliver{PlayerId: m.PlayerID, EventId: m.ID, Name: m.Name, Data: m.Data}
 		for range 2 {
 			result, err := deliver(ctx, rt, msg, "", route.Type.Reliable)
 			if err != nil {
@@ -43,7 +43,7 @@ func (DispatchProvider) Constructor(rt *actor.Runtime, clients *rpc.ClientCache)
 			}
 			ref := &wire.Reference{Kind: SessionKind, Id: m.PlayerID}
 			call := &wire.Call{TargetId: m.PlayerID, Origin: ref, Caller: ref, Stack: []*wire.Reference{ref}, RequestId: m.ID}
-			out, err := actorpb.NewSessionClient(client.Conn()).Forward(rpc.WithCall(ctx, call), &actorpb.ForwardRequest{Owner: result.token, Message: msg})
+			out, err := actorpb.NewSessionClient(client.Conn()).Forward(rpc.WithCall(ctx, call), &actorpb.ReqForward{Owner: result.token, Message: msg})
 			if err != nil {
 				return err
 			}
@@ -62,7 +62,7 @@ type destination struct {
 	moved  bool            // 接收方发现归属变更，尚未进入 Player。
 }
 
-func deliver(ctx context.Context, rt *actor.Runtime, msg *actorpb.PlayerEvent, expected string, reliable bool) (dest destination, err error) {
+func deliver(ctx context.Context, rt *actor.Runtime, msg *actorpb.ReqDeliver, expected string, reliable bool) (dest destination, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ref := actor.Ref{Kind: SessionKind, ID: msg.PlayerId}
@@ -162,7 +162,7 @@ func newRelay(rt *actor.Runtime, role func(context.Context) actor.Role) actorpb.
 	return &relay{rt: rt, role: role}
 }
 
-func (s *relay) Forward(ctx context.Context, in *actorpb.ForwardRequest) (*actorpb.DeliveryResult, error) {
+func (s *relay) Forward(ctx context.Context, in *actorpb.ReqForward) (*actorpb.RespDeliver, error) {
 	call := rpc.CallFrom(ctx)
 	msg := in.GetMessage()
 	if s.role(ctx) != actor.Gateway || in.GetOwner() == "" || msg.GetPlayerId() <= 0 || msg.PlayerId != call.GetTargetId() || msg.EventId <= 0 || msg.EventId != call.GetRequestId() {
@@ -172,5 +172,5 @@ func (s *relay) Forward(ctx context.Context, in *actorpb.ForwardRequest) (*actor
 	if err != nil {
 		return nil, rpc.AfterDispatch(err)
 	}
-	return &actorpb.DeliveryResult{Completed: !result.moved}, nil
+	return &actorpb.RespDeliver{Completed: !result.moved}, nil
 }

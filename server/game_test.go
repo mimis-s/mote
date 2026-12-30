@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,7 +49,7 @@ func TestExampleConfigs(t *testing.T) {
 	t.Setenv("MOTE_NATS_URL", "")
 	t.Setenv("MOTE_SERVICES", "")
 	t.Setenv("MOTE_RPC_TLS_DIR", "")
-	for _, name := range []string{"standalone", "battle", "player", "gateway"} {
+	for _, name := range []string{"standalone", "battle", "match", "player", "gateway"} {
 		t.Run(name, func(t *testing.T) {
 			args := []string{"--config", filepath.Join("config", name+".yaml")}
 			if name == "standalone" {
@@ -102,6 +103,12 @@ func TestServiceProcess(t *testing.T) {
 
 func startService(t *testing.T, service, redis, ws string) string {
 	t.Helper()
+	dir, _ := launchService(t, service, redis, ws)
+	return dir
+}
+
+func launchService(t *testing.T, service, redis, ws string) (string, func()) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServiceProcess$")
@@ -113,32 +120,33 @@ func startService(t *testing.T, service, redis, ws string) string {
 	out, err := cmd.StdoutPipe()
 	must(t, err)
 	must(t, cmd.Start())
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		_ = in.Close()
 		_, _ = io.Copy(io.Discard, out)
 		if err := cmd.Wait(); err != nil {
 			t.Errorf("%s 退出失败: %v", service, err)
 		}
 	})
+	t.Cleanup(stop)
 	scan := bufio.NewScanner(out)
 	for scan.Scan() {
 		if scan.Text() == "SERVICE_READY" {
-			return filepath.Dir(path)
+			return filepath.Dir(path), stop
 		}
 		t.Log(scan.Text())
 	}
 	t.Fatalf("%s 未能启动: %v", service, scan.Err())
-	return ""
+	return "", nil
 }
 
-func challenge(t *testing.T, conn *websocket.Conn, seq, stage uint32) *gamepb.ServerEnvelope {
+func challenge(t *testing.T, conn *websocket.Conn, seq, stage uint32) *gamepb.RespEnvelope {
 	t.Helper()
-	req := &gamepb.ClientEnvelope{Version: 1, Seq: seq}
-	req.Body = &gamepb.ClientEnvelope_Challenge{Challenge: &gamepb.Challenge{Stage: stage}}
+	req := &gamepb.ReqEnvelope{Version: 1, Seq: seq}
+	req.Body = &gamepb.ReqEnvelope_Challenge{Challenge: &gamepb.ReqChallenge{Stage: stage}}
 	return send(t, conn, req)
 }
 
-func send(t *testing.T, conn *websocket.Conn, req *gamepb.ClientEnvelope) *gamepb.ServerEnvelope {
+func send(t *testing.T, conn *websocket.Conn, req *gamepb.ReqEnvelope) *gamepb.RespEnvelope {
 	t.Helper()
 	raw, err := proto.Marshal(req)
 	must(t, err)
@@ -146,12 +154,12 @@ func send(t *testing.T, conn *websocket.Conn, req *gamepb.ClientEnvelope) *gamep
 	return receive(t, conn, req.Seq)
 }
 
-func receive(t *testing.T, conn *websocket.Conn, seq uint32) *gamepb.ServerEnvelope {
+func receive(t *testing.T, conn *websocket.Conn, seq uint32) *gamepb.RespEnvelope {
 	t.Helper()
-	must(t, conn.SetReadDeadline(time.Now().Add(8*time.Second)))
+	must(t, conn.SetReadDeadline(time.Now().Add(15*time.Second)))
 	kind, raw, err := conn.ReadMessage()
 	must(t, err)
-	resp := new(gamepb.ServerEnvelope)
+	resp := new(gamepb.RespEnvelope)
 	must(t, proto.Unmarshal(raw, resp))
 	if kind != websocket.BinaryMessage || resp.Ack != seq || resp.Version != 1 {
 		t.Fatal(resp)
@@ -159,14 +167,14 @@ func receive(t *testing.T, conn *websocket.Conn, seq uint32) *gamepb.ServerEnvel
 	return resp
 }
 
-func account(t *testing.T, c *websocket.Conn, seq uint32, name string) *gamepb.ServerEnvelope {
+func account(t *testing.T, c *websocket.Conn, seq uint32, name string) *gamepb.RespEnvelope {
 	t.Helper()
-	return send(t, c, &gamepb.ClientEnvelope{Version: 1, Seq: seq, Body: &gamepb.ClientEnvelope_Login{Login: &gamepb.AccountLogin{Account: name}}})
+	return send(t, c, &gamepb.ReqEnvelope{Version: 1, Seq: seq, Body: &gamepb.ReqEnvelope_Login{Login: &gamepb.ReqLogin{Account: name}}})
 }
 
-func signOut(t *testing.T, c *websocket.Conn, seq uint32) *gamepb.ServerEnvelope {
+func signOut(t *testing.T, c *websocket.Conn, seq uint32) *gamepb.RespEnvelope {
 	t.Helper()
-	return send(t, c, &gamepb.ClientEnvelope{Version: 1, Seq: seq, Body: &gamepb.ClientEnvelope_Logout{Logout: &gamepb.Logout{}}})
+	return send(t, c, &gamepb.ReqEnvelope{Version: 1, Seq: seq, Body: &gamepb.ReqEnvelope_Logout{Logout: &gamepb.ReqLogout{}}})
 }
 
 func checkAccounts(t *testing.T, a, b *websocket.Conn) {
@@ -211,7 +219,7 @@ func TestAccountRestart(t *testing.T) {
 	t.Setenv("MOTE_SERVICES", "")
 	addr := address(t)
 	cfg := configFile(t, addr, "")
-	var original *gamepb.PlayerProfile
+	var original *gamepb.RespLogin
 	for run := 0; run < 2; run++ {
 		node, err := bootstrap.Build([]string{"--mode", "standalone", "--config", cfg})
 		must(t, err)
@@ -226,7 +234,7 @@ func TestAccountRestart(t *testing.T) {
 		if run == 0 {
 			// 两个连接同时首次登录，先登录的连接可能在收到响应前就被顶下线。
 			a, b := dial(), dial()
-			raw, err := proto.Marshal(&gamepb.ClientEnvelope{Version: 1, Seq: 1, Body: &gamepb.ClientEnvelope_Login{Login: &gamepb.AccountLogin{Account: "restart"}}})
+			raw, err := proto.Marshal(&gamepb.ReqEnvelope{Version: 1, Seq: 1, Body: &gamepb.ReqEnvelope_Login{Login: &gamepb.ReqLogin{Account: "restart"}}})
 			must(t, err)
 			for _, c := range []*websocket.Conn{a, b} {
 				must(t, c.WriteMessage(websocket.BinaryMessage, raw))
@@ -238,7 +246,7 @@ func TestAccountRestart(t *testing.T) {
 					continue
 				}
 				must(t, err)
-				reply := new(gamepb.ServerEnvelope)
+				reply := new(gamepb.RespEnvelope)
 				must(t, proto.Unmarshal(data, reply))
 				if reply.GetProfile() == nil || original != nil && !proto.Equal(original, reply.GetProfile()) {
 					t.Fatal(reply)
@@ -289,8 +297,8 @@ func TestBusinessLogs(t *testing.T) {
 	must(t, node.Stop(context.Background()))
 
 	// 使用完整信封长度验证网关统计，使用战斗编号核对三个服务的同一条调用链。
-	challengeSize := proto.Size(&gamepb.ClientEnvelope{Version: 1, Seq: 2,
-		Body: &gamepb.ClientEnvelope_Challenge{Challenge: &gamepb.Challenge{Stage: 3}}})
+	challengeSize := proto.Size(&gamepb.ReqEnvelope{Version: 1, Seq: 2,
+		Body: &gamepb.ReqEnvelope_Challenge{Challenge: &gamepb.ReqChallenge{Stage: 3}}})
 	playerID, err := strconv.ParseInt(login.GetProfile().GetPlayerId(), 10, 64)
 	must(t, err)
 	requestID, err := strconv.ParseInt(loss.GetResult().GetBattleId(), 10, 64)
@@ -316,15 +324,15 @@ func TestBusinessLogs(t *testing.T) {
 		}
 		switch line.Service {
 		case "gateway":
-			if line.Protocol == "Challenge" {
+			if line.Protocol == "ReqChallenge" {
 				seen["上行字节"] = line.Bytes == challengeSize
-			} else if line.Protocol == "BattleResult" {
+			} else if line.Protocol == "RespChallenge" {
 				seen["下行字节"] = line.Bytes == proto.Size(loss)
 			}
 		case "player":
-			if line.Protocol == "Challenge" {
+			if line.Protocol == "ReqChallenge" {
 				seen["上行正文"] = line.Data["stage"] == float64(3)
-			} else if line.Protocol == "BattleResult" {
+			} else if line.Protocol == "RespChallenge" {
 				rounds, _ := line.Data["rounds"].([]any)
 				if len(rounds) == 4 {
 					last, _ := rounds[3].(map[string]any)
@@ -357,7 +365,7 @@ func credentialsFor(t *testing.T) map[string]string {
 	root, err := x509.CreateCertificate(rand.Reader, ca, ca, public, key)
 	must(t, err)
 	dirs := make(map[string]string)
-	for i, name := range []string{"gateway", "player", "battle"} {
+	for i, name := range []string{"gateway", "player", "match", "battle"} {
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		must(t, err)
 		cert := &x509.Certificate{SerialNumber: big.NewInt(int64(i + 2)), Subject: pkix.Name{CommonName: name},
