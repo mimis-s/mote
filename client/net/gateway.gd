@@ -8,6 +8,7 @@ signal failed(reason: String)
 
 const Codec := preload("res://net/game_codec.gd")
 const TIMEOUT_MS := 8000
+const HEARTBEAT_SECONDS := 30  # WebSocket 控制帧独立于业务请求和序号。
 const RETRY_SECONDS := [1, 2, 4, 8, 8]
 const SESSION_REPLACED := 4001
 
@@ -47,6 +48,7 @@ func _connect_gateway() -> void:
 	_retry_at = 0
 	_log("开始连接网关")
 	_socket = WebSocketPeer.new()
+	_socket.heartbeat_interval = HEARTBEAT_SECONDS
 	_deadline = Time.get_ticks_msec() + TIMEOUT_MS
 	if _socket.connect_to_url(url) != OK:
 		_network_failure("无法连接网关，请检查地址")

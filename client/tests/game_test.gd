@@ -65,7 +65,7 @@ func _run() -> void:
 	scene = Main.instantiate()
 	root.add_child(scene)
 	var args := OS.get_cmdline_user_args()
-	if not args.is_empty():
+	if not args.is_empty() and args[0] != "--idle":
 		scene.gateway.url = args[0]
 	if not scene.get_node("Login").visible:
 		return _fail("启动未显示登录页")
@@ -75,6 +75,13 @@ func _run() -> void:
 	if not await _wait_idle() or not scene.gateway.online:
 		return _fail(scene.get_node("Login/Hint").text)
 	print("首次登录自动创建角色通过")
+	if args.has("--idle"):
+		# 跨过网关的 120 秒读超时，检查原连接未被自动重连悄悄替换。
+		var original: WebSocketPeer = scene.gateway._socket
+		await create_timer(130.0).timeout
+		if not scene.gateway.online or scene.gateway._socket != original or scene.gateway._seq != 1:
+			return _fail("空闲期间连接被替换或心跳占用了业务序号")
+		print("空闲 130 秒后仍持有原连接，业务序号未变化")
 	for stage in [1, 2, 3]:
 		scene.get_node("Stage%d" % stage).pressed.emit()
 		scene.get_node("Action").pressed.emit()

@@ -67,6 +67,61 @@ func resume(t *testing.T, c *websocket.Conn, name, epoch string) *gamepb.ServerE
 	}})
 }
 
+// Ping/Pong 与业务请求在同一连接上传输，不能消耗业务序号或恢复过期的归属。
+func checkHeartbeat(t *testing.T, c *websocket.Conn, cache *miniredis.Miniredis) {
+	t.Helper()
+	defer c.Close()
+	var pong string
+	c.SetPongHandler(func(data string) error {
+		pong = data
+		return nil
+	})
+	ping := func(payload string) {
+		t.Helper()
+		must(t, c.WriteControl(websocket.PingMessage, []byte(payload), time.Now().Add(time.Second)))
+	}
+	ping("before")
+	login := account(t, c, 1, "idle_player")
+	if pong != "before" || login.GetProfile() == nil {
+		t.Fatal("登录前心跳干扰了登录")
+	}
+	key := "mote:online:" + login.GetProfile().PlayerId
+	epochKey := "{" + key + "}:epoch"
+	if cache != nil {
+		cache.SetTTL(key, time.Minute)
+		cache.SetTTL(epochKey, time.Minute)
+	}
+	ping("idle")
+	// 用重复序号读取排在 Pong 后的响应。此请求在会话校验前已被拒绝，不会自行续期。
+	if got := challenge(t, c, 1, 1); got.GetError().GetCode() != "BAD_SEQUENCE" || pong != "idle" {
+		t.Fatal("心跳没有原样回复 Pong 或改变了业务序号")
+	}
+	if cache != nil {
+		if cache.TTL(key) != 180*time.Second || cache.TTL(epochKey) != 300*time.Second {
+			t.Fatal("心跳未同时续期在线归属和重连代次")
+		}
+	}
+	if got := challenge(t, c, 2, 1); !got.GetResult().GetWon() {
+		t.Fatal("心跳后无法继续挑战", got)
+	}
+	if cache == nil {
+		return
+	}
+	// 模拟漏掉顶号广播。旧连接不能靠心跳续期新连接，更不能覆盖其归属。
+	must(t, cache.Set(key, "replacement"))
+	cache.SetTTL(key, time.Minute)
+	cache.SetTTL(epochKey, time.Minute)
+	ping("stale")
+	must(t, c.SetReadDeadline(time.Now().Add(3*time.Second)))
+	if _, _, err := c.ReadMessage(); !websocket.IsCloseError(err, 4001) || pong != "idle" {
+		t.Fatalf("失效连接未被心跳拒绝: %v", err)
+	}
+	if got, err := cache.Get(key); err != nil || got != "replacement" ||
+		cache.TTL(key) != time.Minute || cache.TTL(epochKey) != time.Minute {
+		t.Fatal("旧连接心跳改变了新会话的归属或有效期")
+	}
+}
+
 // 在同一组真实服务上反复交接连接，只有当前会话可以挑战。单点的两个地址相同。
 func checkSessionHandoff(t *testing.T, dial func(string) *websocket.Conn, first, second string, cache *miniredis.Miniredis) {
 	t.Helper()

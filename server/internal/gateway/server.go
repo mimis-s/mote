@@ -106,6 +106,8 @@ func (s *Server) Stop(context.Context) error { return s.http.Close() }
 
 var upgrade = websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
 
+const readTimeout = 2 * time.Minute
+
 func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if s.ctx.Err() != nil || !s.ready.IsReady() {
@@ -150,8 +152,34 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		log.Info("客户端已断开")
 	}()
 	conn.SetReadLimit(4096)
+	// Ping 在 ReadMessage 内同步处理，不占业务序号，也不进入玩家邮箱。
+	// 未登录时只回复 Pong，不能靠心跳无限延长登录窗口。
+	pong := conn.PingHandler()
+	conn.SetPingHandler(func(data string) error {
+		if user == nil {
+			return pong(data)
+		}
+		if user.replaced.Load() {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+		defer cancel()
+		ok, err := s.owners.current(ctx, user)
+		if err != nil {
+			log.Warn("心跳校验失败", "error", err)
+			return err
+		}
+		if !ok {
+			user.kick()
+			return nil
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
+			return err
+		}
+		return pong(data)
+	})
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Minute))
+		_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
 		kind, data, err := conn.ReadMessage()
 		if err == nil && user != nil && user.replaced.Load() {
 			continue

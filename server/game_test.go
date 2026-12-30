@@ -455,6 +455,7 @@ func TestGame(t *testing.T) {
 			}
 			must(t, other.Close())
 			checkAccounts(t, dial(ws), dial(second))
+			checkHeartbeat(t, dial(ws), cache)
 			checkSessionHandoff(t, dial, ws, second, cache)
 			for _, bad := range []struct {
 				kind int // WebSocket 帧类型。
