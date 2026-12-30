@@ -17,6 +17,7 @@ message ClientEnvelope {
 message ServerEnvelope {
   uint32 version = 1;
   uint32 ack = 2;
+  string session_epoch = 3; // 仅登录成功时由 Gateway 下发，自动重连期间保持不变。
   oneof body {
     PlayerProfile profile = 20;
     BattleResult result = 21;
@@ -29,6 +30,7 @@ message ServerEnvelope {
 message AccountLogin {
   string account = 1;
   reserved 2, 3;
+  optional string session_epoch = 4; // 省略表示主动登录。携带时只能恢复原会话，空值也不能顶号。
 }
 
 message Logout {}

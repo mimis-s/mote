@@ -89,16 +89,27 @@ func (p *Player) Login(ctx actor.Context, req *gamepb.AccountLogin) (*gamepb.Pla
 	if ctx.Origin().ID != ctx.Self().ID || ctx.Caller() != ctx.Origin() {
 		return nil, actor.ErrForbidden
 	}
-	r, created, err := p.login.LoadOrCreate(ctx, req.GetAccount())
+	var r repo.Profile
+	var err error
+	created := false
+	if req.SessionEpoch != nil {
+		r, err = p.login.Load(ctx, req.GetAccount())
+		if errors.Is(err, repo.ErrNotFound) {
+			return nil, actor.ErrNotFound
+		}
+	} else {
+		r, created, err = p.login.LoadOrCreate(ctx, req.GetAccount())
+	}
 	if errors.Is(err, repo.ErrInvalidAccount) {
 		return nil, actor.ErrInvalidRequest
 	}
 	if err != nil {
 		return nil, err
 	}
-	p.log.DebugContext(ctx, "协议上行", "request_id", ctx.RequestID(), "protocol", "AccountLogin", "data", protocolData{req})
+	p.log.DebugContext(ctx, "协议上行", "request_id", ctx.RequestID(), "protocol", "AccountLogin", "data", protocolData{&gamepb.AccountLogin{Account: req.Account}})
 	out := &gamepb.PlayerProfile{PlayerId: strconv.FormatInt(r.PlayerID, 10), Account: r.Account, Attack: r.Attack}
-	p.log.InfoContext(ctx, "角色登录成功", "request_id", ctx.RequestID(), "player_id", r.PlayerID, "created", created)
+	// 只有 Gateway 校验代次并绑定成功后，才算完成登录。
+	p.log.InfoContext(ctx, "角色资料已加载", "request_id", ctx.RequestID(), "player_id", r.PlayerID, "created", created)
 	p.log.DebugContext(ctx, "协议下行", "request_id", ctx.RequestID(), "player_id", r.PlayerID, "protocol", "PlayerProfile", "data", protocolData{out})
 	return out, nil
 }

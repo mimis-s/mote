@@ -34,6 +34,7 @@ func _ready() -> void:
 		style.content_margin_left = 14
 		$Login/Name.add_theme_stylebox_override(state, style)
 	gateway.logged_in.connect(_logged_in)
+	gateway.reconnecting.connect(_reconnecting)
 	gateway.logged_out.connect(_failed.bind("已登出"))
 	gateway.battle_received.connect(_battle_received)
 	gateway.failed.connect(_failed)
@@ -71,7 +72,8 @@ func _skin(button: Button, primary: bool, selected := false) -> void:
 func _controls(locked: bool) -> void:
 	busy = locked
 	$Action.disabled = locked or not gateway.online
-	$Logout.disabled = $Action.disabled
+	$Logout.disabled = $Action.disabled and not gateway.is_reconnecting()
+	$Logout.text = "取消重连" if gateway.is_reconnecting() else "登出"
 	$Replay.disabled = $Action.disabled or last_battle.is_empty()
 	for button in stages:
 		button.disabled = $Action.disabled
@@ -122,6 +124,9 @@ func _login() -> void:
 
 
 func _logout() -> void:
+	if gateway.is_reconnecting():
+		gateway.logout()
+		return
 	if busy or not gateway.online:
 		return
 	_controls(true)
@@ -144,6 +149,16 @@ func _logged_in(profile: Dictionary) -> void:
 	$Status.modulate = MINT
 	_controls(false)
 	_select(stage)
+
+
+func _reconnecting(attempt: int, total: int) -> void:
+	playback += 1
+	last_battle = {}
+	_controls(true)
+	$Status.text = "●  重连中"
+	$Status.modulate = GOLD
+	$Notice.text = "连接中断，正在自动重连（%d/%d）" % [attempt, total]
+	$Action.text = "等待重连"
 
 
 func _failed(reason: String) -> void:

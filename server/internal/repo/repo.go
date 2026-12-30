@@ -27,6 +27,7 @@ type Profile struct {
 
 // Login 只能按账号读取或首次创建角色，不能覆盖已有角色。
 type Login interface {
+	Load(ctx context.Context, account string) (Profile, error)
 	LoadOrCreate(ctx context.Context, account string) (profile Profile, created bool, err error)
 }
 
@@ -62,7 +63,17 @@ type loginRepo struct {
 	initialAttack int32                                          // 首次创建时的默认攻击力。
 }
 
+// 自动重连只能读取已有角色，过期会话不得触发创号。
+func (r *loginRepo) Load(ctx context.Context, account string) (Profile, error) {
+	p, _, err := r.lookup(ctx, account, false)
+	return p, err
+}
+
 func (r *loginRepo) LoadOrCreate(ctx context.Context, account string) (Profile, bool, error) {
+	return r.lookup(ctx, account, true)
+}
+
+func (r *loginRepo) lookup(ctx context.Context, account string, allowCreate bool) (Profile, bool, error) {
 	name := strings.ToLower(strings.TrimSpace(account))
 	if !validName.MatchString(name) {
 		return Profile{}, false, ErrInvalidAccount
@@ -73,6 +84,9 @@ func (r *loginRepo) LoadOrCreate(ctx context.Context, account string) (Profile, 
 	}
 	created := false
 	if data == nil {
+		if !allowCreate {
+			return Profile{}, false, ErrNotFound
+		}
 		id, err := uid.New()
 		if err != nil {
 			return Profile{}, false, err

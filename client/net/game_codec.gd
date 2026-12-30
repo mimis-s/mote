@@ -33,11 +33,16 @@ static func challenge(seq: int, stage: int) -> PackedByteArray:
 	return _envelope(seq, CHALLENGE, PackedByteArray([8, stage]))
 
 
-static func login(seq: int, account: String) -> PackedByteArray:
+static func login(seq: int, account: String, epoch := "") -> PackedByteArray:
 	var name_bytes := account.to_utf8_buffer()
 	var body := PackedByteArray([10])
 	body.append_array(_uint(name_bytes.size()))
 	body.append_array(name_bytes)
+	if not epoch.is_empty():
+		var value := epoch.to_utf8_buffer()
+		body.append(34)  # AccountLogin.session_epoch，字段 4。
+		body.append_array(_uint(value.size()))
+		body.append_array(value)
 	return _envelope(seq, LOGIN, body)
 
 
@@ -111,8 +116,11 @@ static func _text(fields: Dictionary, key: int) -> String:
 
 
 static func response(data: PackedByteArray) -> Dictionary:
-	var msg := _fields(data, {1: 0, 2: 0, PROFILE: 2, CHALLENGE: 2, LOGOUT: 2, ERROR: 2})
-	if msg.size() != 3 or not msg.has(1) or not msg.has(2) or msg[1][0] != VERSION:
+	var msg := _fields(data, {1: 0, 2: 0, 3: 2, PROFILE: 2, CHALLENGE: 2, LOGOUT: 2, ERROR: 2})
+	if msg.has(PROFILE) != msg.has(3):
+		return {}
+	var expected := 4 if msg.has(PROFILE) else 3
+	if msg.size() != expected or not msg.has(1) or not msg.has(2) or msg[1][0] != VERSION:
 		return {}
 	var ack: int = msg[2][0]
 	if msg.has(ERROR):
@@ -121,10 +129,14 @@ static func response(data: PackedByteArray) -> Dictionary:
 	if msg.has(LOGOUT):
 		return {"ack": ack, "logged_out": true} if msg[LOGOUT][0].is_empty() else {}
 	if msg.has(PROFILE):
+		var epoch := _text(msg, 3)
+		if epoch.length() != 32 or not epoch.is_valid_hex_number():
+			return {}
 		var profile := _fields(msg[PROFILE][0], {1: 2, 2: 0, 3: 2})
 		if _text(profile, 1).is_empty() or not profile.has(2) or _text(profile, 3).is_empty():
 			return {}
-		return {"ack": ack, "player_id": _text(profile, 1), "attack": profile[2][0], "account": _text(profile, 3)}
+		return {"ack": ack, "player_id": _text(profile, 1), "attack": profile[2][0],
+			"account": _text(profile, 3), "session_epoch": epoch}
 	if not msg.has(CHALLENGE):
 		return {}
 	var battle := _fields(msg[CHALLENGE][0], {1: 2, 2: 0, 3: 0, 4: 2}, 4)

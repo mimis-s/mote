@@ -112,7 +112,8 @@ func deliver(ctx context.Context, rt *actor.Runtime, msg *actorpb.PlayerEvent, e
 
 func (o *online) lookup(ctx context.Context, id int64) (string, error) {
 	if o.db == nil {
-		if _, ok := o.local.Load(id); ok {
+		value, _ := o.local.Load(id)
+		if _, ok := value.(*binding); ok {
 			return "local", nil
 		}
 		return "", nil

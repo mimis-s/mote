@@ -75,6 +75,9 @@ func TestRepoAccess(t *testing.T) {
 		t.Fatal("登录仓储不能转换为战斗仓储")
 	}
 	ctx := context.Background()
+	if _, err := login.Load(ctx, "other"); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatal("重连不得创建角色", err)
+	}
 	profile, created, err := login.LoadOrCreate(ctx, " HERO ")
 	if err != nil || created || profile != (repo.Profile{Account: "hero", PlayerID: 71, Attack: 36}) {
 		t.Fatalf("读取已有角色失败: %+v created=%v err=%v", profile, created, err)

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -16,11 +17,17 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// 同一账号每次登录都有独立令牌，旧连接退出时不能删除新归属。
+var (
+	errSessionReplaced = errors.New("gateway: 会话已被替换")
+	errSessionExpired  = errors.New("gateway: 会话已失效")
+)
+
+// 连接令牌每次换线都变化，会话代次只在主动登录时更新。
 type binding struct {
 	id       int64           // 登录后绑定的玩家编号。
 	account  string          // 本次登录的规范化账号。
-	token    string          // 完整的网关身份、连接编号与登录代次。
+	token    string          // 完整的网关身份、连接编号与本次请求编号。
+	epoch    string          // 仅用于验证同一登录会话的自动重连。
 	replaced atomic.Bool     // 标记顶号，后续帧只参与关闭握手。
 	once     sync.Once       // 只发一次关闭帧。
 	conn     *websocket.Conn // 只用于向被替换的连接发送关闭帧。
@@ -49,7 +56,7 @@ type owner struct {
 
 type online struct {
 	reg    *registry.Registry    // 读取网关身份并校验节点租约。
-	local  sync.Map              // 单点按玩家编号持有当前连接。
+	local  sync.Map              // 单点玩家编号对应在线连接或短期离线代次。
 	tokens sync.Map              // 集群只按令牌查找本机旧连接。
 	db     redis.UniversalClient // 集群共享在线归属。
 	prefix string                // 按注册域隔离不同环境。
@@ -115,43 +122,121 @@ func (o *online) Close() error {
 	return o.db.Close()
 }
 
-// 在线键寿命长于两分钟的连接空闲上限。校验和续期必须是一个原子操作。
+// 归属与代次分开存储，离线保留代次不会阻止 MQ 离线认领。
+// 在写入和发布顶号通知前原子校验，旧代次绝不能改变新连接的归属。
 var claim = redis.NewScript(`
+if ARGV[4] == "resume" then
+ local epoch = redis.call("GET",KEYS[2])
+ if not epoch then return -1 end
+ if epoch ~= ARGV[3] then return 0 end
+end
 local old = redis.call("GET",KEYS[1])
 redis.call("SET",KEYS[1],ARGV[1],"EX",180)
+redis.call("SET",KEYS[2],ARGV[3],"EX",300)
 if old and old ~= ARGV[1] then redis.call("PUBLISH",ARGV[2],old) end
 return 1`)
 var renew = redis.NewScript(`
-if redis.call("GET",KEYS[1]) == ARGV[1] then return redis.call("EXPIRE",KEYS[1],180) end
-return 0`)
+if redis.call("GET",KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call("EXPIRE",KEYS[2],300)
+return redis.call("EXPIRE",KEYS[1],180)`)
+var unbind = redis.NewScript(`
+if redis.call("GET",KEYS[1]) ~= ARGV[1] then return 0 end
+if ARGV[2] == "logout" then redis.call("DEL",KEYS[2])
+else redis.call("EXPIRE",KEYS[2],180) end
+return redis.call("DEL",KEYS[1])`)
 var release = redis.NewScript(`
 if redis.call("GET",KEYS[1]) == ARGV[1] then return redis.call("DEL",KEYS[1]) end
 return 0`)
 
-func (o *online) key(b *binding) []string { return []string{o.prefix + strconv.FormatInt(b.id, 10)} }
+func (o *online) keys(b *binding) []string {
+	key := o.prefix + strconv.FormatInt(b.id, 10)
+	// 保留原在线键，代次键用相同的 Redis Cluster 哈希槽。
+	return []string{key, "{" + key + "}:epoch"}
+}
 
-func (o *online) login(ctx context.Context, b *binding, connection, epoch int64) error {
-	if o.db == nil {
-		if old, ok := o.local.Swap(b.id, b); ok {
-			old.(*binding).kick()
+func (o *online) login(ctx context.Context, b *binding, connection, requestID int64, expected *string) error {
+	mode := "login"
+	if expected != nil {
+		if *expected == "" {
+			return errSessionExpired
 		}
-		return nil
+		b.epoch = *expected
+		mode = "resume"
+	} else {
+		var nonce [16]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return err
+		}
+		b.epoch = hex.EncodeToString(nonce[:])
+	}
+	if o.db == nil {
+		return o.claimLocal(b, expected != nil)
 	}
 	self, err := o.reg.Self()
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(owner{Machine: self.MachineID, Instance: self.InstanceID, Generation: self.Generation, Connection: connection, Epoch: epoch})
+	raw, err := json.Marshal(owner{Machine: self.MachineID, Instance: self.InstanceID, Generation: self.Generation, Connection: connection, Epoch: requestID})
 	if err != nil {
 		return err
 	}
 	b.token = string(raw)
 	o.tokens.Store(b.token, b)
-	if err := claim.Run(ctx, o.db, o.key(b), b.token, o.prefix+"kick").Err(); err != nil {
+	result, err := claim.Run(ctx, o.db, o.keys(b), b.token, o.prefix+"kick", b.epoch, mode).Int()
+	if err != nil || result != 1 {
 		o.tokens.Delete(b.token)
-		return err
+		if err != nil {
+			return err
+		}
+		if result == 0 {
+			return errSessionReplaced
+		}
+		return errSessionExpired
 	}
 	return nil
+}
+
+// 单点断线时只保留代次，不保留连接和玩家邮箱。
+type detached struct {
+	epoch string    // 最后一次主动登录签发的代次。
+	until time.Time // 重连截止时间。
+}
+
+func (o *online) claimLocal(b *binding, resume bool) error {
+	for {
+		old, ok := o.local.Load(b.id)
+		if !ok {
+			if resume {
+				return errSessionExpired
+			}
+			if _, loaded := o.local.LoadOrStore(b.id, b); loaded {
+				continue
+			}
+			return nil
+		}
+		if resume {
+			switch prev := old.(type) {
+			case *binding:
+				if prev.epoch != b.epoch {
+					return errSessionReplaced
+				}
+			case *detached:
+				if !time.Now().Before(prev.until) {
+					return errSessionExpired
+				}
+				if prev.epoch != b.epoch {
+					return errSessionReplaced
+				}
+			}
+		}
+		if !o.local.CompareAndSwap(b.id, old, b) {
+			continue
+		}
+		if prev, online := old.(*binding); online {
+			prev.kick()
+		}
+		return nil
+	}
 }
 
 // 通知只负责尽快让旧客户端回到登录页。丢失通知时仍要拒绝旧连接的下一条请求。
@@ -160,7 +245,21 @@ func (o *online) current(ctx context.Context, b *binding) (bool, error) {
 		v, _ := o.local.Load(b.id)
 		return v == b, nil
 	}
-	return renew.Run(ctx, o.db, o.key(b), b.token).Bool()
+	return renew.Run(ctx, o.db, o.keys(b), b.token).Bool()
+}
+
+func (o *online) disconnect(ctx context.Context, b *binding) error {
+	if o.db == nil {
+		id := b.id
+		const ttl = 3 * time.Minute
+		d := &detached{epoch: b.epoch, until: time.Now().Add(ttl)}
+		if o.local.CompareAndSwap(id, b, d) {
+			time.AfterFunc(ttl, func() { o.local.CompareAndDelete(id, d) })
+		}
+		return nil
+	}
+	o.tokens.Delete(b.token)
+	return unbind.Run(ctx, o.db, o.keys(b), b.token, "disconnect").Err()
 }
 
 func (o *online) logout(ctx context.Context, b *binding) error {
@@ -170,7 +269,7 @@ func (o *online) logout(ctx context.Context, b *binding) error {
 	}
 	// 主动登出失败时，连接仍可能有效。保留本机索引，下一次请求重新校验归属。
 	// 断线清理失败则由连接退出路径移除本机索引，Redis 记录等待过期。
-	if err := release.Run(ctx, o.db, o.key(b), b.token).Err(); err != nil {
+	if err := unbind.Run(ctx, o.db, o.keys(b), b.token, "logout").Err(); err != nil {
 		return err
 	}
 	o.tokens.Delete(b.token)

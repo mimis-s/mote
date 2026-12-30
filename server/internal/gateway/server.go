@@ -141,7 +141,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 			// 停服时邮箱可能已封闭。集群通过同一玩家锁和完整令牌清理，不依赖再次进入邮箱。
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := s.owners.exclusive(ctx, user.id, func() error { return s.owners.logout(ctx, user) }); err != nil {
+			if err := s.owners.exclusive(ctx, user.id, func() error { return s.owners.disconnect(ctx, user) }); err != nil {
 				s.owners.forget(user)
 				log.Warn("释放会话归属失败", "error", err)
 			}
@@ -204,14 +204,20 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 				}
 				next := &binding{id: playerID, account: profile.Account, conn: conn}
 				ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
-				err = s.bind(ctx, next, ref.ID, req.RequestID)
+				err = s.bind(ctx, next, ref.ID, req.RequestID, in.GetLogin().SessionEpoch)
 				cancel()
-				if err != nil {
+				switch {
+				case errors.Is(err, errSessionReplaced):
+					out = failure(in.Seq, "SESSION_REPLACED")
+				case errors.Is(err, errSessionExpired):
+					out = failure(in.Seq, "SESSION_EXPIRED")
+				case err != nil:
 					s.owners.forget(next)
 					log.Warn("登录绑定失败", "error", err)
 					out = failure(in.Seq, "UNAVAILABLE")
-				} else {
+				default:
 					user = next
+					out.SessionEpoch = user.epoch
 					log = base.With("player_id", user.id)
 					log.Info("玩家登录", "request_id", req.RequestID)
 				}
@@ -292,15 +298,18 @@ func (s *Server) dispatch(req actor.Request, in *gamepb.ClientEnvelope, b *bindi
 	if errors.Is(err, actor.ErrInvalidRequest) {
 		return failure(in.Seq, "INVALID_ARGUMENT")
 	}
+	if login := in.GetLogin(); login != nil && login.SessionEpoch != nil && errors.Is(err, actor.ErrNotFound) {
+		return failure(in.Seq, "SESSION_EXPIRED")
+	}
 	s.log.Warn("请求处理失败", "session_id", req.Self.ID, "seq", in.Seq, "request_id", req.RequestID, "error", err)
 	return failure(in.Seq, "UNAVAILABLE")
 }
 
-func (s *Server) bind(ctx context.Context, b *binding, connection, epoch int64) error {
+func (s *Server) bind(ctx context.Context, b *binding, connection, requestID int64, expected *string) error {
 	ref := actor.Ref{Kind: SessionKind, ID: b.id}
 	return s.rt.Run(ctx, actor.Request{Self: ref, Origin: ref}, func(_ any, c actor.Context) error {
 		return s.owners.exclusive(c, b.id, func() error {
-			return s.owners.login(c, b, connection, epoch)
+			return s.owners.login(c, b, connection, requestID, expected)
 		})
 	})
 }

@@ -56,7 +56,15 @@ func (s *Session) handle(ctx actor.Context, msg *gamepb.ClientEnvelope, b *bindi
 		if b != nil {
 			return failure(msg.Seq, "ALREADY_LOGGED_IN"), nil
 		}
-		profile, err := actorpb.NewPlayerRef(ctx.Self().ID).Login(ctx, body.Login)
+		login := body.Login
+		if login.SessionEpoch != nil {
+			if len(login.GetSessionEpoch()) != 32 {
+				return failure(msg.Seq, "SESSION_EXPIRED"), nil
+			}
+			// Player 只需要区分只读重连和首次登录，代次留在 Gateway 校验。
+			login = &gamepb.AccountLogin{Account: login.Account, SessionEpoch: new(string)}
+		}
+		profile, err := actorpb.NewPlayerRef(ctx.Self().ID).Login(ctx, login)
 		if err != nil {
 			return nil, err
 		}

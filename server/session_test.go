@@ -60,13 +60,22 @@ func TestAttackAfterHandoff(t *testing.T) {
 	}
 }
 
+func resume(t *testing.T, c *websocket.Conn, name, epoch string) *gamepb.ServerEnvelope {
+	t.Helper()
+	return send(t, c, &gamepb.ClientEnvelope{Version: 1, Seq: 1, Body: &gamepb.ClientEnvelope_Login{
+		Login: &gamepb.AccountLogin{Account: name, SessionEpoch: &epoch},
+	}})
+}
+
 // 在同一组真实服务上反复交接连接，只有当前会话可以挑战。单点的两个地址相同。
 func checkSessionHandoff(t *testing.T, dial func(string) *websocket.Conn, first, second string, cache *miniredis.Miniredis) {
 	t.Helper()
 	const name = "handoff"
 	conn := dial(first)
-	profile := account(t, conn, 1, name).GetProfile()
-	if profile.GetPlayerId() == "" || profile.GetAttack() != 20 {
+	initial := account(t, conn, 1, name)
+	profile := initial.GetProfile()
+	epoch := initial.SessionEpoch
+	if profile.GetPlayerId() == "" || profile.GetAttack() != 20 || len(epoch) != 32 {
 		t.Fatal(profile)
 	}
 	key := "mote:online:" + profile.PlayerId
@@ -89,13 +98,36 @@ func checkSessionHandoff(t *testing.T, dial func(string) *websocket.Conn, first,
 			t.Fatalf("旧连接未被拒绝: %v", err)
 		}
 	}
+	login := func(addr string) *websocket.Conn {
+		t.Helper()
+		c := dial(addr)
+		got := account(t, c, 1, name)
+		if !proto.Equal(profile, got.GetProfile()) || got.SessionEpoch == epoch || len(got.SessionEpoch) != 32 {
+			t.Fatal("主动登录未换代或资料不一致")
+		}
+		epoch = got.SessionEpoch
+		return c
+	}
 	reconnect := func(addr string) *websocket.Conn {
 		t.Helper()
 		c := dial(addr)
-		if got := account(t, c, 1, name); !proto.Equal(profile, got.GetProfile()) {
-			t.Fatalf("重登资料不一致: %v -> %v", profile, got)
+		got := resume(t, c, name, epoch)
+		if !proto.Equal(profile, got.GetProfile()) || got.SessionEpoch != epoch {
+			t.Fatalf("重连未恢复原代次和角色: %s", got.GetError().GetCode())
 		}
 		return c
+	}
+	reject := func(addr, stale, code string) {
+		t.Helper()
+		c := dial(addr)
+		defer c.Close()
+		got := resume(t, c, name, stale)
+		if got.GetError().GetCode() != code || got.GetProfile() != nil || got.SessionEpoch != "" {
+			t.Fatalf("旧代次应返回 %s，实际错误 %s", code, got.GetError().GetCode())
+		}
+		if challenge(t, c, 2, 1).GetError().GetCode() != "LOGIN_REQUIRED" {
+			t.Fatal("旧代次意外获得挑战权限")
+		}
 	}
 	checkBattle := func(c *websocket.Conn) {
 		t.Helper()
@@ -118,7 +150,8 @@ func checkSessionHandoff(t *testing.T, dial func(string) *websocket.Conn, first,
 
 		// 保持旧连接在线完成顶号，再重放旧通知，验证清理不会影响新连接。
 		old = token()
-		next := reconnect(first)
+		previous := epoch
+		next := login(first)
 		checkKick(conn)
 		if cache != nil {
 			if token() == old {
@@ -126,10 +159,15 @@ func checkSessionHandoff(t *testing.T, dial func(string) *websocket.Conn, first,
 			}
 			cache.Publish("mote:online:kick", old)
 		}
+		active := token()
+		reject(second, previous, "SESSION_REPLACED")
+		if token() != active {
+			t.Fatal("旧代次重连改变了新设备的归属")
+		}
 		checkBattle(next)
 		conn = next
 	}
-	t.Logf("断线重连 %d 次、顶号 %d 次，角色编号、属性和战斗结果一致", cycles, cycles)
+	t.Logf("断线重连、顶号及旧代次拒绝各 %d 次，角色编号、属性和战斗结果一致", cycles)
 	if cache != nil {
 		// 模拟令牌被替换但旧网关漏收通知，下一次上行必须被拒绝。
 		const newer = "replacement"
@@ -142,7 +180,7 @@ func checkSessionHandoff(t *testing.T, dial func(string) *websocket.Conn, first,
 		if got, err := cache.Get(key); err != nil || got != newer {
 			t.Fatalf("旧会话误清理新归属: %q %v", got, err)
 		}
-		conn = reconnect(second)
+		conn = login(second)
 		checkBattle(conn)
 	}
 	if out := signOut(t, conn, 3); out.GetLoggedOut() == nil {
@@ -153,5 +191,21 @@ func checkSessionHandoff(t *testing.T, dial func(string) *websocket.Conn, first,
 	}
 	if got := challenge(t, conn, 4, 1); got.GetError().GetCode() != "LOGIN_REQUIRED" {
 		t.Fatal(got)
+	}
+	reject(first, epoch, "SESSION_EXPIRED")
+	reject(first, "", "SESSION_EXPIRED")
+	// 旧设备断网期间无法收到 4001。新设备登录后，即使也已断开，旧设备仍不可接管。
+	a := login(first)
+	stale := epoch
+	must(t, a.UnderlyingConn().Close())
+	b := login(second)
+	reject(first, stale, "SESSION_REPLACED")
+	checkBattle(b)
+	must(t, b.UnderlyingConn().Close())
+	reject(first, stale, "SESSION_REPLACED")
+	c := reconnect(first)
+	checkBattle(c)
+	if signOut(t, c, 3).GetLoggedOut() == nil {
+		t.Fatal("重连后登出失败")
 	}
 }

@@ -2,11 +2,14 @@ extends Node
 
 signal logged_in(profile: Dictionary)
 signal logged_out
+signal reconnecting(attempt: int, total: int)
 signal battle_received(battle: Dictionary)
 signal failed(reason: String)
 
 const Codec := preload("res://net/game_codec.gd")
 const TIMEOUT_MS := 8000
+const RETRY_SECONDS := [1, 2, 4, 8, 8]
+const SESSION_REPLACED := 4001
 
 var url: String = ProjectSettings.get_setting("mote/gateway")
 var online := false  # 收到角色资料后才开放挑战。
@@ -14,7 +17,10 @@ var _socket: WebSocketPeer  # 每次登录使用新连接和序号。
 var _seq := 0  # 当前连接已经发出的最后一个序号。
 var _deadline := 0  # 正在等待握手或响应时的截止时刻。
 var _stage := 0  # 只在挑战关卡时使用。
-var _login_packet := PackedByteArray()  # 握手完成后立即释放。
+var _account := ""  # 只在当前会话内保留账号，重连使用服务端返回的规范名称。
+var _epoch := ""  # 只在内存保留本次主动登录的代次，禁止写入调试日志。
+var _attempt := 0  # 包含等待和连接中的本轮重试次数，登录成功后清零。
+var _retry_at := 0  # 下次连接的单调时钟时间，零表示没有等待中的重试。
 var _protocol := ""  # 当前等待响应的协议名。
 var _sent_at := 0  # 最近一次请求发送的毫秒时刻，用于统计往返耗时。
 var _player_id := ""  # 登录成功后用于关联当前连接的服务端日志。
@@ -27,14 +33,23 @@ func _log(message: String) -> void:
 
 
 func login(account: String) -> void:
-	if _socket != null:
+	if _socket != null or is_reconnecting():
 		return
-	_login_packet = Codec.login(1, account)
+	_account = account
+	_connect_gateway()
+
+
+func is_reconnecting() -> bool:
+	return _attempt > 0
+
+
+func _connect_gateway() -> void:
+	_retry_at = 0
 	_log("开始连接网关")
 	_socket = WebSocketPeer.new()
 	_deadline = Time.get_ticks_msec() + TIMEOUT_MS
 	if _socket.connect_to_url(url) != OK:
-		_disconnect("无法连接网关，请检查地址")
+		_network_failure("无法连接网关，请检查地址")
 
 
 func challenge(stage: int) -> void:
@@ -44,7 +59,9 @@ func challenge(stage: int) -> void:
 
 
 func logout() -> void:
-	if online and _deadline == 0:
+	if is_reconnecting():
+		_disconnect("")
+	elif online and _deadline == 0:
 		_send(Codec.logout(_seq + 1), "Logout")
 
 
@@ -54,35 +71,37 @@ func _send(data: PackedByteArray, protocol: String) -> void:
 	_sent_at = Time.get_ticks_msec()
 	_deadline = _sent_at + TIMEOUT_MS
 	if _socket.put_packet(data) != OK:
-		_disconnect("发送失败，请重新登录")
+		_network_failure("发送失败")
 		return
 	_log("发送上行 seq=%d protocol=%s bytes=%d" % [_seq, protocol, data.size()])
 
 
 func _process(_delta: float) -> void:
 	if _socket == null:
+		if _retry_at > 0 and Time.get_ticks_msec() >= _retry_at:
+			_connect_gateway()
 		return
 	_socket.poll()
-	if _deadline > 0 and Time.get_ticks_msec() > _deadline:
-		_disconnect("网关响应超时，请重新登录")
-		return
 	match _socket.get_ready_state():
+		WebSocketPeer.STATE_CLOSED:
+			# 先判定顶号，再处理超时，避免同一帧内误发起重登。
+			_network_failure("连接已断开" if online else "无法连接，请先启动游戏服")
+			return
 		WebSocketPeer.STATE_OPEN:
 			if _seq == 0:
 				_log("网关连接成功")
-				_send(_login_packet, "AccountLogin")
-				_login_packet = PackedByteArray()
+				if is_reconnecting() and _epoch.is_empty():
+					_disconnect("登录已失效，请重新登录")
+					return
+				_send(Codec.login(1, _account, _epoch), "AccountLogin")
 			elif _socket.get_available_packet_count() > 0:
 				var data := _socket.get_packet()
 				if _socket.was_string_packet() or data.size() > 65536:
 					_disconnect("收到无效消息")
 					return
 				_receive(Codec.response(data), data.size())
-		WebSocketPeer.STATE_CLOSED:
-			if _socket.get_close_code() == 4001:
-				_disconnect("账号已在其他设备登录")
-				return
-			_disconnect("连接已断开，请重新登录" if online else "无法连接，请先启动游戏服")
+	if _deadline > 0 and Time.get_ticks_msec() >= _deadline:
+		_network_failure("网关响应超时")
 
 
 func _receive(msg: Dictionary, size_bytes: int) -> void:
@@ -94,13 +113,26 @@ func _receive(msg: Dictionary, size_bytes: int) -> void:
 	_deadline = 0
 	if msg.has("error"):
 		_log("收到下行 protocol=ErrorResponse %s code=%s" % [stats, msg.error])
-		var errors := {"INVALID_ARGUMENT": "请求参数无效", "UNAVAILABLE": "服务暂不可用，请稍后重试"}
+		if is_reconnecting() and msg.error == "UNAVAILABLE":
+			_network_failure("服务暂不可用")
+			return
+		var errors := {
+			"INVALID_ARGUMENT": "请求参数无效", "UNAVAILABLE": "服务暂不可用，请稍后重试",
+			"SESSION_REPLACED": "账号已在其他设备登录", "SESSION_EXPIRED": "登录已失效，请重新登录",
+		}
 		_disconnect(errors.get(msg.error, "请求失败 · " + msg.error))
 	elif _protocol == "Logout" and msg.has("logged_out"):
 		_log("收到下行 protocol=LoggedOut " + stats)
 		_disconnect("")
 	elif _protocol == "AccountLogin" and msg.has("player_id"):
+		if is_reconnecting() and (msg.player_id != _player_id or msg.account != _account or msg.session_epoch != _epoch):
+			_disconnect("重连角色不一致，请重新登录")
+			return
+		_account = msg.account
 		_player_id = msg.player_id
+		_epoch = msg.session_epoch
+		msg.erase("session_epoch")
+		_attempt = 0
 		_log("收到下行 protocol=PlayerProfile %s attack=%d" % [stats, msg.attack])
 		online = true
 		logged_in.emit(msg)
@@ -112,16 +144,48 @@ func _receive(msg: Dictionary, size_bytes: int) -> void:
 		_disconnect("收到与请求不匹配的响应")
 
 
-func _disconnect(reason: String) -> void:
-	_log("连接结束 seq=%d reason=%s" % [_seq, reason])
-	if _socket != null:
+func _network_failure(reason: String) -> void:
+	# 登出请求从发送开始即终止重连资格，即使回包丢失也不能重新登录。
+	if _protocol == "Logout":
+		_disconnect("")
+		return
+	if _socket != null and _socket.get_ready_state() == WebSocketPeer.STATE_CLOSED and _socket.get_close_code() == SESSION_REPLACED:
+		_disconnect("账号已在其他设备登录")
+		return
+	if _player_id.is_empty():
+		_disconnect(reason)
+		return
+	if _attempt >= RETRY_SECONDS.size():
+		_disconnect("重连失败，请检查网络后重新登录")
+		return
+	# 只重新登录。旧连接上可能已经执行的挑战不能自动重发。
+	_clear_connection()
+	var delay: int = RETRY_SECONDS[_attempt]
+	_attempt += 1
+	_retry_at = Time.get_ticks_msec() + delay * 1000
+	_log("%s，%d 秒后重连 attempt=%d/%d" % [reason, delay, _attempt, RETRY_SECONDS.size()])
+	reconnecting.emit(_attempt, RETRY_SECONDS.size())
+
+
+func _clear_connection() -> void:
+	if _socket != null and _socket.get_ready_state() != WebSocketPeer.STATE_CLOSED:
 		_socket.close()
 	_socket = null
-	_login_packet = PackedByteArray()
 	_seq = 0
-	_player_id = ""
+	_stage = 0
+	_protocol = ""
 	_deadline = 0
 	online = false
+
+
+func _disconnect(reason: String) -> void:
+	_log("连接结束 seq=%d reason=%s" % [_seq, reason])
+	_clear_connection()
+	_retry_at = 0
+	_attempt = 0
+	_account = ""
+	_epoch = ""
+	_player_id = ""
 	if reason.is_empty():
 		logged_out.emit()
 	else:
