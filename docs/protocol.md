@@ -24,7 +24,9 @@ proto/
 
 已实现 [actor.proto](../proto/mote/cluster/v1/actor.proto) 和 [push.proto](../proto/mote/cluster/v1/push.proto)。框架自用的 Go 协议生成到 `framework/transport/rpc/wire/`，见[生成命令](../framework/transport/rpc/README.md#观测与验证)。
 
-后续计划用 Buf 统一检查协议和生成代码。游戏业务的 Go 代码输出到 `internal/gen/`，网页仅将 public 包生成到 `web/src/gen/`。CI 检查生成差异与向后兼容。删除字段时保留编号和名称，见 [Protobuf 字段兼容规则](https://protobuf.dev/programming-guides/proto3/)。
+首版游戏已接入[游客登录和闯关协议](../proto/mote/public/v1/game.proto)。[业务内部 RPC](../server/proto/game.proto) 只在服务端使用，Go 代码输出到 `server/internal/gen/`。网页端后续仅将 public 包生成到 `client/src/gen/`。[项目生成命令](../server/README.md#修改协议)
+
+后续计划用 Buf 统一检查协议和生成代码。CI 检查生成差异与向后兼容。删除字段时保留编号和名称，见 [Protobuf 字段兼容规则](https://protobuf.dev/programming-guides/proto3/)。
 
 ### Actor 调用接口生成
 
@@ -58,7 +60,7 @@ go test ./cmd/protoc-gen-mote
 - 每个 RPC 只生成一个业务调用方法，调用方不传节点，也不接收路由结果。服务名和实例策略在 Go 中声明，[节点选路](../framework/actor/README.md#请求分发)可在 `actor.routes` 中按服务调用方向配置，协议无需自定义 Option。
 - 在 `Declare` 中使用 `pb.BagFactory(newBag)`，节点只需配置一次 [actor.RegisterGRPC](../framework/actor/README.md#grpc-服务自动注册)。生成工厂关联业务构造函数和 gRPC 服务描述，未启用的服务只参与选路。
 
-生成包由应用装配，`framework/` 不依赖 `internal/gen/`。重命名包、服务或方法会影响寻址或 RPC 路径，滚动升级期间须保留旧入口及其身份映射。消息字段仍遵守 Protobuf 编号兼容规则。
+生成包由应用装配，`framework/` 不依赖 `server/internal/gen/`。重命名包、服务或方法会影响寻址或 RPC 路径，滚动升级期间须保留旧入口及其身份映射。消息字段仍遵守 Protobuf 编号兼容规则。
 
 ### 批量查询与网关推送
 
@@ -70,6 +72,8 @@ go test ./cmd/protoc-gen-mote
 **调用失败**　若服务端在进入业务方法前拒绝请求，可通过 gRPC 状态详情返回明确的未执行标记和原因。客户端仅信任已认证目标返回的框架标记。单凭 `Unavailable` 或 `DeadlineExceeded` 无法判定请求未执行，处理规则见[投递结果](server/deployment.md#出站拦截器与投递结果)。
 
 ## 2. HTTPS 接口和实时消息
+
+下表是正式账号与地图功能的规划。当前版本使用 `/ws/v1` 的游客会话，见[已实现的消息顺序](../server/README.md#客户端协议)。
 
 | 顺序 | 接口或消息 | 行为 |
 | --- | --- | --- |

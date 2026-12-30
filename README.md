@@ -1,5 +1,17 @@
 # Mote
 
+## 游戏项目
+
+| 目录 | 内容 |
+| --- | --- |
+| [server/](server/README.md) | Go 游戏服务端。Gateway 管理 WebSocket 和游客会话，Player 提供角色属性，Battle 计算闯关结果 |
+| [client/](client/README.md) | Phaser 客户端预留目录 |
+| [proto/mote/public/](proto/mote/public/v1/game.proto) | 服务端与网页客户端共享的 Protobuf 消息 |
+
+在仓库根目录运行 `go run ./server`，默认单点启动三个服务，网关地址为 `ws://127.0.0.1:8080/ws/v1`。[消息示例与集群启动](server/README.md) · [端到端测试](server/game_test.go)
+
+## 通用框架
+
 Go MMO 服务端框架。已实现 DI、应用与服务启停、配置热更新、结构化日志、游戏时钟、UID 发号、服务发现、节点选路、gRPC 传输、Actor 实例管理、执行组与邮箱调度。单点使用内存目录，集群可选 Redis、Kubernetes API 或独立 etcd。本地事件、Core NATS 和 JetStream 已接入。MongoDB、完整网关和 Phaser 客户端仍在设计中。
 
 ## 服务端分层架构

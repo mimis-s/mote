@@ -1,0 +1,32 @@
+// Package bootstrap 装配游戏服务。单点和集群共用同一组声明。
+package bootstrap
+
+import (
+	"github.com/mimis-s/mote/framework/actor"
+	"github.com/mimis-s/mote/framework/app"
+	"github.com/mimis-s/mote/framework/config"
+	"github.com/mimis-s/mote/framework/di"
+	"github.com/mimis-s/mote/framework/logger"
+	"github.com/mimis-s/mote/framework/registry"
+	"github.com/mimis-s/mote/framework/router"
+	"github.com/mimis-s/mote/framework/transport/rpc"
+	"github.com/mimis-s/mote/server/internal/battle"
+	"github.com/mimis-s/mote/server/internal/gateway"
+	"github.com/mimis-s/mote/server/internal/player"
+)
+
+func Build(args []string) (*app.Application, error) {
+	b, err := app.NewBuilderFromArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	b.Add(di.SingleProvide(config.Section[logger.Config]("logger")), di.Single[*logger.Logger](), di.Single[*actor.Runtime]())
+	registry.RegisterFromConfig(b, registry.WithLogger())
+	router.Register(b)
+	rpc.RegisterFromConfig(b)
+	if err := registerRPC(b); err != nil {
+		return nil, err
+	}
+	// 依赖先启动，停服时先关闭网关。
+	return b.AddService(battle.Service{}, player.Service{}, gateway.Service{}).Build()
+}

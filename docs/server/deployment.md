@@ -1,6 +1,6 @@
 # 单点与 Kubernetes 集群
 
-**两种运行模式是首版框架的验收条件。** 同一个 Go 二进制、同一套 Actor 和消息契约。启动时由 `internal/bootstrap` 选择运行时适配器，交给 `framework/app` 管理生命周期。业务包不读取部署模式，不直接调用 gRPC 或 MQ 客户端。
+**两种运行模式是首版框架的验收条件。** 同一个 Go 二进制、同一套 Actor 和消息契约。启动时由 `server/internal/bootstrap` 选择运行时适配器，交给 `framework/app` 管理生命周期。业务包不读取部署模式，不直接调用 gRPC 或 MQ 客户端。启动示例见[游戏服务端](../../server/README.md)。
 
 | 项目 | `standalone` 单点 | `cluster` 集群 |
 | --- | --- | --- |

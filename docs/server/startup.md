@@ -2,7 +2,7 @@
 
 [应用启停实现](../../framework/app/README.md) · [Actor 工厂](actor-factory.md) · [单点与集群](deployment.md) · [比赛回放](replay.md)
 
-**以下为设计草案。** 节点和服务的启停、[发号与服务发现](../../framework/registry/README.md#启停和故障处理)、[Actor 装配](../../framework/actor/README.md#注册与激活)已经实现。`mote start` 命令入口和业务准入仍在规划中。各包用法见[已实现的组件](../../README.md#已实现的组件)。
+当前游戏入口为 [server/main.go](../../server/main.go)，首版包含 Gateway、Player 和 Battle。后续账号、地图和存档流程仍在规划中。各包用法见[已实现的组件](../../README.md#已实现的组件)。
 
 应用进程可直接调用 [`a.RunWithSignals(ctx)`](../../framework/app/README.md#启动方式) 接管中断信号和 SIGTERM。已有信号处理逻辑的进程沿用 `a.Run(ctx)`。
 
@@ -10,19 +10,21 @@
 
 ```sh
 # 单点默认启用全部服务
-mote start --mode standalone --config configs/local.yaml
+go run ./server
 
-# 两个不同进程可使用相同镜像
-mote start --mode cluster --services gateway
-mote start --mode cluster --services player,world
+# 同机三进程，需先启动 Redis
+go run ./server --mode cluster --services battle --config server/config/battle.yaml
+go run ./server --mode cluster --services player --config server/config/player.yaml
+go run ./server --mode cluster --services gateway --config server/config/gateway.yaml
 ```
 
-单点默认启用全部服务。集群使用同一镜像，`app.NewBuilderFromArgs` 把 `--services player,world` 映射为 `WithServices("player", "world")`。Builder 收集全部服务的可选声明，只为启用的服务创建作用域、调用 `Register` 并装配本地工厂。每个进程的 ActorRuntime 根据声明生成逻辑路由表。详见[服务声明与路由](../../framework/actor/README.md#注册与激活)。
+单点默认启用全部服务。集群使用同一镜像，`app.NewBuilderFromArgs` 把 `--services player,battle` 映射为 `WithServices("player", "battle")`。Builder 收集全部服务的可选声明，只为启用的服务创建作用域、调用 `Register` 并装配本地工厂。每个进程的 ActorRuntime 根据声明生成逻辑路由表。详见[服务声明与路由](../../framework/actor/README.md#注册与激活)。
 
 | 服务分组 | 登记的业务类型示例 |
 | --- | --- |
 | gateway | SessionActor |
-| player | AccountActor、PlayerActor |
+| player | PlayerActor |
+| battle | BattleActor |
 | world | RealmActor、普通地图 |
 | arena | MatchActor、比赛地图、ReplayActor |
 | worker | 战绩、通知等后台任务 |

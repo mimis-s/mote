@@ -2,7 +2,7 @@
 
 [服务端架构](architecture.md) · [运行模式](deployment.md) · [共享协议](../protocol.md)
 
-仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，可选插件放在 `plugins/`，游戏业务放在 `internal/`。单点和集群共用[同一启动入口](startup.md)。下图列出包的职责和后续规划，具体用法见[已实现的组件](../../README.md#已实现的组件)。
+仓库根目录只设一个 Go 模块。通用框架放在 `framework/`，可选插件放在 `plugins/`，游戏业务放在 [server/](../../server/README.md)，网页客户端放在 [client/](../../client/README.md)。单点和集群共用[同一启动入口](startup.md)。下图列出包的职责和后续规划，具体用法见[已实现的组件](../../README.md#已实现的组件)。
 
 ```text
 mote/
@@ -10,7 +10,6 @@ mote/
 ├── go.sum
 ├── .env.example
 ├── cmd/
-│   ├── mote/main.go                 # 读取模式、进程角色、信号与停服
 │   ├── protoc-gen-mote/             # 已实现，生成强类型 Actor 引用、接口与 gRPC Server 适配器
 │   └── bot/main.go                  # 跨网关、地图与比赛压测
 ├── framework/                       # 通用框架，不导入本项目 internal 包
@@ -54,13 +53,20 @@ mote/
 │   ├── oteltracing/                 # 已实现，OTel SDK、采样、OTLP gRPC 与 JSONL 导出
 │   ├── pprof/                       # 已实现，按需挂载 Go 性能诊断路由
 │   └── prommetrics/                 # 已实现，Prometheus 观察接口、快照与 HTTP 导出
-├── internal/
+├── client/                          # 预留网页客户端
+├── proto/mote/public/v1/            # 两端共享的公开消息
+├── server/main.go                   # 读取模式、进程角色、信号与停服
+├── server/config/                   # 单点和同机三进程配置
+├── server/proto/                    # 服务端内部 Actor 协议
+├── server/internal/
 │   ├── bootstrap/
-│   │   ├── services.go              # 按部署配置选择 Service 模块
-│   │   ├── standalone.go            # 本地路由和进程内事件总线
-│   │   └── cluster.go               # 集群路由、RPC、MQ、租约适配器
-│   ├── services/                    # Service 模块，登记服务依赖与 Actor 工厂
+│   │   ├── node.go                  # 服务装配和启动配置
+│   │   └── rpc.go                   # 内部 RPC 凭证和调用链检查
+│   ├── player/player.go             # 玩家属性和挑战入口
+│   ├── battle/battle.go             # 无状态回合制战斗
 │   ├── gateway/
+│   │   ├── server.go                # WebSocket 接入与连接回收
+│   │   ├── session.go               # 游客身份和消息分发
 │   │   ├── httpapi/                 # 登录、大厅、回放、健康检查
 │   │   ├── delivery/                # 玩家邮箱、事件寻址、离线认领与消费确认
 │   │   └── ws/                      # 握手、心跳、信封校验、批量分发
@@ -105,7 +111,7 @@ mote/
 
 ## 依赖与验证顺序
 
-业务包依赖 `framework/actor` 的抽象和各自声明的存储接口。`internal/bootstrap` 登记实现，`framework/di` 装配组件和服务工厂，`framework/app` 协调启停。框架使用的内部 RPC 类型须放在 `framework/` 下或通过适配器接入，避免反向依赖 `internal/gen`。`sim` 不访问网络、数据库或系统时钟。单元测试紧邻源文件，跨进程测试放在 `tests/`。
+业务包依赖 `framework/actor` 的抽象和各自声明的存储接口。`server/internal/bootstrap` 登记实现，`framework/di` 装配组件和服务工厂，`framework/app` 协调启停。框架使用的内部 RPC 类型须放在 `framework/` 下或通过适配器接入，避免反向依赖 `server/internal/gen`。`sim` 不访问网络、数据库或系统时钟。单元测试紧邻源文件，游戏跨进程测试见 [server/game_test.go](../../server/game_test.go)，框架集成测试放在 `tests/`。
 
 | 阶段 | 交付与验收 |
 | --- | --- |

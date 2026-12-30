@@ -2,10 +2,10 @@
 
 [客户端架构](architecture.md) · [共享协议](../protocol.md)
 
-网页工程位于 `web/`，用 npm 独立管理依赖。公开协议和地图资源从仓库根目录引入。以下为目标结构。
+网页工程预留在 [client/](../../client/README.md)，计划用 npm 独立管理依赖。公开协议和地图资源从仓库根目录引入。以下为目标结构。
 
 ```text
-web/
+client/
 ├── package.json
 ├── package-lock.json
 ├── tsconfig.json

@@ -1,0 +1,9 @@
+# 同机三进程示例，三个进程使用同一注册域。
+logger: {}
+registry:
+  namespace: mote-dev
+  endpoint: "127.0.0.1:9101"
+  redis:
+    addrs: ["127.0.0.1:6379"]
+gateway:
+  listen: "127.0.0.1:8080"

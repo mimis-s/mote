@@ -1,0 +1,18 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Mote 单点调试",
+            "type": "go",
+            "request": "launch",
+            "mode": "debug",
+            "program": "${workspaceFolder}/server",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--mode", "standalone",
+                "--services", "gateway,player,battle",
+                "--config", "server/config/standalone.yaml"
+            ]
+        }
+    ]
+}

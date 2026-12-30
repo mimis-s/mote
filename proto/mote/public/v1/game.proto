@@ -1,0 +1,51 @@
+syntax = "proto3";
+package mote.public.v1;
+option go_package = "github.com/mimis-s/mote/server/internal/gen/gamepb";
+
+// 每条 WebSocket 二进制消息对应一个信封。连接内序号从 1 开始。
+message ClientEnvelope {
+  uint32 version = 1;
+  uint32 seq = 2;
+  oneof body {
+    GuestLogin guest_login = 20;
+    Challenge challenge = 21;
+  }
+}
+
+message ServerEnvelope {
+  uint32 version = 1;
+  uint32 ack = 2;
+  oneof body {
+    GuestProfile profile = 20;
+    BattleResult result = 21;
+    ErrorResponse error = 30;
+  }
+}
+
+// 游客身份由网关分配，客户端不能指定玩家编号或战斗属性。
+message GuestLogin {}
+
+message GuestProfile {
+  string player_id = 1; // 十进制，避免浏览器整数精度损失。
+  int32 attack = 2;
+}
+
+message Challenge {
+  uint32 stage = 1; // 关卡编号，当前支持 1 到 3。
+}
+
+message BattleResult {
+  string battle_id = 1;
+  uint32 stage = 2;
+  bool won = 3;
+  repeated Round rounds = 4; // 按回合顺序保存双方剩余生命值。
+}
+
+message Round {
+  int32 player_hp = 1;
+  int32 enemy_hp = 2;
+}
+
+message ErrorResponse {
+  string code = 1;
+}

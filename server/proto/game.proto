@@ -1,0 +1,20 @@
+syntax = "proto3";
+package mote.game.v1;
+option go_package = "github.com/mimis-s/mote/server/internal/gen/actorpb";
+
+import "mote/public/v1/game.proto";
+
+// 通过 ActorRef 寻址，玩家编号来自调用链。
+service PlayerActor {
+  rpc Login(mote.public.v1.GuestLogin) returns (mote.public.v1.GuestProfile);
+  rpc Challenge(mote.public.v1.Challenge) returns (mote.public.v1.BattleResult);
+}
+
+service BattleActor {
+  rpc Fight(FightRequest) returns (mote.public.v1.BattleResult);
+}
+
+message FightRequest {
+  uint32 stage = 1; // 挑战的关卡。
+  int32 attack = 2; // 由 Player 提供的攻击力。
+}
